@@ -1,2 +1,2 @@
-# Copy to .dev.vars for local development; use wrangler secret put ADMIN_PASSWORD in production.
-ADMIN_PASSWORD=replace-with-your-local-password
+# Copy to .dev.vars for local development; use wrangler secret put STOCK_ADMIN_PASSWORD in production.
+STOCK_ADMIN_PASSWORD=replace-with-your-local-password

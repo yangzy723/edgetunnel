@@ -51,7 +51,7 @@ def server():
         for name in ("src", "public"):
             shutil.copytree(ROOT / name, directory / name)
         shutil.copy(ROOT / "wrangler.jsonc", directory / "wrangler.jsonc")
-        (directory / ".dev.vars").write_text("ADMIN_PASSWORD=" + PASSWORD)
+        (directory / ".dev.vars").write_text("STOCK_ADMIN_PASSWORD=" + PASSWORD)
         env = {**os.environ, "WRANGLER_SEND_METRICS": "false",
                "WRANGLER_LOG_PATH": str(directory / "wrangler.log")}
         log = open(directory / "server.log", "w+")

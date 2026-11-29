@@ -209,8 +209,8 @@ export class ContestRoom extends DurableObject {
     if (method === "POST" && path === "/api/admin/login") {
       await this.throttle(request, "admin", 8);
       const d = await body(request);
-      if (!this.env.ADMIN_PASSWORD) fail("主持人密码尚未配置，请先设置 ADMIN_PASSWORD。", 503);
-      const a = await hash(String(d.password || "")), b = await hash(this.env.ADMIN_PASSWORD);
+      if (!this.env.STOCK_ADMIN_PASSWORD) fail("主持人密码尚未配置，请先设置 STOCK_ADMIN_PASSWORD。", 503);
+      const a = await hash(String(d.password || "")), b = await hash(this.env.STOCK_ADMIN_PASSWORD);
       let difference = 0; for (let i=0; i<a.length; i++) difference |= a.charCodeAt(i) ^ b.charCodeAt(i);
       if (difference) fail("密码不正确。", 401);
       const raw = token();

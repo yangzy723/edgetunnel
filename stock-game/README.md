@@ -22,7 +22,7 @@
 cd stock-game
 npm ci
 cp .dev.vars.example .dev.vars
-# 编辑 .dev.vars，把 ADMIN_PASSWORD 改成自己的本地密码。
+# 编辑 .dev.vars，把 STOCK_ADMIN_PASSWORD 改成自己的本地密码。
 npm run dev
 ```
 
@@ -46,11 +46,13 @@ npm run dev
 cd stock-game
 npm ci
 npx wrangler login
-npx wrangler secret put ADMIN_PASSWORD
+npx wrangler secret put STOCK_ADMIN_PASSWORD
 npm run deploy
 ```
 
 部署完成后使用命令输出的 Workers 地址。也可以在该 Worker 的域名设置里绑定独立子域名。密码只放在 Worker 的机密中；不要写入前端、`wrangler.jsonc` 或 Git。`.dev.vars`、本地数据库、测试截图和依赖都已忽略。
+
+也可以在 Cloudflare 网页中打开 `opening-bell` Worker → 设置 → 变量和密钥，添加类型为“密钥 / Secret”、名称为 `STOCK_ADMIN_PASSWORD` 的项目，值填写主持人密码，保存并部署。它属于股票应用，不会继承现有 Pages 项目的 `ADMIN` 或 `DRAW_ADMIN_PASSWORD`。如果此前按旧说明设置了 `ADMIN_PASSWORD`，请把同一个值配置到 `STOCK_ADMIN_PASSWORD`，新版只读取新名称。
 
 `wrangler.jsonc` 中：
 
