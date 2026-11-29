@@ -1,0 +1,9 @@
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.wrangler/
+node_modules/
+test-output/
+!package-lock.json
+__pycache__/
+*.pyc

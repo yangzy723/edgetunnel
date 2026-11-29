@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#121b35">
+  <meta name="description" content="开盘时刻：一场属于你的模拟投资挑战。观察市场、构建组合，与现场参与者一起见证每一次判断。">
+  <title>开盘时刻 · 模拟投资挑战</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a href="#market" class="brand"><img class="brand-mark" src="/icon.svg" alt=""><span>开盘时刻<small>OPENING BELL</small></span></a>
+    <div class="nav-label">投资工作台</div>
+    <nav aria-label="主导航">
+      <a href="#market" data-nav="market"><span data-icon="market"></span>市场行情</a>
+      <a href="#portfolio" data-nav="portfolio"><span data-icon="wallet"></span>我的持仓</a>
+      <a href="#ranking" data-nav="ranking"><span data-icon="trophy"></span>实时排行</a>
+    </nav>
+    <div class="sidebar-bottom"><div class="event-tag">现场模拟赛</div><p>观察。判断。行动。</p><a href="#admin" data-nav="admin"><span data-icon="settings"></span>主持人控制台</a><a href="#screen"><span data-icon="screen"></span>现场大屏</a></div>
+  </aside>
+  <div class="workspace">
+    <header class="topbar"><a class="mobile-brand" href="#market"><img src="/icon.svg" width="24" height="24" alt="">开盘时刻</a><div class="contest-label" id="contest-name">模拟投资挑战赛</div><div class="top-actions"><span id="connection" class="connection" aria-live="polite">连接中</span><button class="button small" id="account-button">参与比赛</button></div></header>
+    <main id="main" tabindex="-1"><div class="loading"><span class="spinner"></span><p>正在连接交易大厅…</p></div></main>
+    <footer>虚拟行情 · 模拟资金 · 仅供活动体验</footer>
+  </div>
+  <nav class="mobile-nav" aria-label="手机导航"><a href="#market" data-nav="market"><span data-icon="market"></span>行情</a><a href="#portfolio" data-nav="portfolio"><span data-icon="wallet"></span>持仓</a><a href="#ranking" data-nav="ranking"><span data-icon="trophy"></span>排行</a><a href="#admin" data-nav="admin"><span data-icon="settings"></span>主持人</a></nav>
+  <dialog id="dialog"><div id="dialog-content"></div></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
