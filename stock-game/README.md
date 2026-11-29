@@ -2,7 +2,7 @@
 
 适合几十人、一天现场活动的初版。主办方编排虚拟股票与新闻，以轮次推进市场；参与者用独立参与码登录，按本轮固定价格买卖。
 
-股票模块已接入现有 Cloudflare Pages 项目，入口为 `/stock/`。沿用当前仓库的 GitHub 自动部署与 `python3 eat/build.py` 构建命令，使用独立的 `STOCK_DB` D1 绑定保存账户和交易数据。
+股票模块已接入现有 Cloudflare Pages 项目，入口为 `/stock/`。沿用当前仓库的 GitHub 自动部署与 `python3 build.py` 构建命令，使用独立的 `STOCK_DB` D1 绑定保存账户和交易数据。
 
 ## 已完成
 
@@ -40,12 +40,12 @@ npm run dev
 
 ## 部署到现有 Cloudflare Pages
 
-原来的构建设置保持不变：
+项目统一构建设置如下，完整说明见 [Pages 构建与部署](../pages/README.md)：
 
 | 设置 | 内容 |
 |---|---|
 | 生产分支 | `main` |
-| 构建命令 | `python3 eat/build.py` |
+| 构建命令 | `python3 build.py` |
 | 构建输出 | `dist/combined` |
 | 根目录 | 留空（仓库根目录） |
 
@@ -66,7 +66,7 @@ npm run dev
 
 后续 push 继续触发原 Pages 的自动更新，重新部署会保留 D1 中的数据。一份 `STOCK_DB` 对应一场比赛。新活动需要先导出成绩，再创建新的 D1 并将 `STOCK_DB` 指向它；旧数据库可保留作归档。
 
-`wrangler.jsonc` 和 `src/worker.js` 仅用于本地预览；生产构建由 `eat/build.py` 生成，不读取这里的本地数据库 ID。密码不要写入前端或 Git。
+`wrangler.jsonc` 和 `src/worker.js` 仅用于本地预览；生产构建由 `build.py` 生成，不读取这里的本地数据库 ID。密码不要写入前端或 Git。
 
 如果曾经部署过早期独立 Worker 版本，它的数据不会自动迁移到 D1，请先导出留档。本版本直接使用现有 Pages 与 D1，不需要继续部署那个 Worker。
 
@@ -115,7 +115,7 @@ D1 是唯一账本，不使用 KV 保存资金。成交记录认领、余额更�
 ```sh
 npm run check
 npm test
-python3 -m pip install -r tests/requirements.txt
+python3 -m pip install -r ../pages/tests/requirements.txt
 python3 -m playwright install chromium
 npm run test:browser
 ```

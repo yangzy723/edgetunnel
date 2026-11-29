@@ -2,67 +2,17 @@
 
 手机、电脑共用的“今天吃什么”转盘。所有访问者都能添加、编辑、删除店铺，无需登录。
 
-`main` 同时发布原有梯子管理服务、`/eat`、[抽奖 `/draw`](../draw/README.md) 和 [听歌识曲 `/music/`](../music/README.md)。`/Test-A` 至 `/Test-D` 跳转到对应音乐题目。`draw` 分支保留拆分时期的活动版本；后续维护统一在 `main` 进行。
-
-## 仓库分工：上游保持原样，Eat 独立维护
+项目级构建、同域名部署、独立部署和上游同步统一见 [Pages 构建与部署](../pages/README.md)。Eat 的页面、接口与数据库定义维护在本目录；共用路由与适配层维护在 `pages/`。
 
 ```text
-_worker.js                上游原文件，合并更新时不补丁、不注入
-wrangler.toml             上游配置，保持原样
-.github/workflows/sync.yml 上游原有同步工作流，保持原样
-eat/
-  index.html              页面结构
-  styles.css              响应式样式
-  app.js                  转盘、菜单编辑、同步和本地记录
-  api.js                  共享菜单 API，只依赖 EAT_DB
-  worker.js               Eat 独立入口，完全不依赖代理或后台
-  combined.js             薄适配层：Eat 路由优先，其余调用上游
-  schema.sql              D1 建表 SQL
-  build.py                生成部署产物，不修改源码
-  tests/                  构建、路由、数据库和浏览器测试
+index.html   页面结构
+styles.css   响应式样式
+app.js       转盘、菜单编辑、同步和本地记录
+api.js       共享菜单与美食记录 API，只依赖 EAT_DB
+schema.sql   D1 建表 SQL
+tests/       数据库、交互与性能测试
+build.py     旧部署命令的兼容入口，转交根目录 build.py
 ```
-
-**页面代码维护在 `eat/`、`draw/` 和 `music/`，不要粘进根目录 `_worker.js`。** 构建会把上游文件逐字节复制到产物中，再用 ES module 导入组合。没有字符串替换上游函数，也不依赖上游的变量名。Eat/Draw 的 CSS/JS 在源码中分离，发布时嵌入页面；音乐资源作为带内容哈希的静态文件发布。
-
-`dist/` 已被上游 `.gitignore` 忽略，不提交生成代码。这次新增的工作流为 `.github/workflows/eat-checks.yml`，不会改写上游同步规则。
-
-## 推荐：同域名部署（保留现有 /admin，增加 /eat）
-
-在仓库根目录构建：
-
-```sh
-python3 eat/build.py
-```
-
-产物为 `dist/combined/`：Pages 支持的 `_worker.js/index.js` 模块入口，加上独立的上游/Eat 模块。
-
-现有 Cloudflare Pages 项目 `yangzy723` 配置：
-
-| 配置 | 填写值 |
-|---|---|
-| 框架预设 | None / 无 |
-| 根目录 | 仓库根目录（通常留空） |
-| 构建命令 | `python3 eat/build.py` |
-| 构建输出目录 | `dist/combined` |
-| D1 绑定变量名 | `EAT_DB` |
-
-保留原有的环境变量、KV 绑定和域名。这里不改根目录的上游 `wrangler.toml`；通过 Pages 的构建设置选择产物。
-
-**推送源码不等于完成配置。首次上线必须修改上面的构建命令和输出目录，配置 D1，再重新部署。若仍发布仓库根目录，只会部署原上游服务，`/eat` 不会接入。** 不要再按旧版说明手工上传根目录 `_worker.js` 来部署 Eat。
-
-组合入口处理 `/eat`、`/draw` 的页面与各自 API，以及四个音乐短链接。`/music/` 的页面和音频、`/draw/images/` 的图片由 Pages 静态托管。其他请求（包括 WebSocket 升级、原 POST 通道和 `/admin`）把原 Request、env、ctx 原样交给上游；上游其他事件处理器和命名导出也保留。
-
-## 独立部署：页面可脱离这个 fork
-
-```sh
-python3 eat/build.py --mode standalone
-```
-
-把 `dist/standalone` 作为另一个 Pages 项目的输出目录，绑定 `EAT_DB` 并配置 `DRAW_ADMIN_PASSWORD` 即可启用全部页面。根路径 `/` 会跳转到 `/eat`；产物不包含上游代码或代理功能。
-
-也可以将 `eat/`、`draw/`、`music/` 一起复制到另一个仓库，保持目录布局，执行 `python3 eat/build.py --mode standalone`；此模式无需根目录的 `_worker.js`。
-
-两种部署想共用菜单就绑定同一个 D1 数据库，想独立菜单就各自绑定不同数据库。独立部署会有独立的网站地址；若仍要使用现有域名的 `/eat`，采用上面的组合部署最直接。
 
 ## 配置 Cloudflare D1
 
@@ -75,30 +25,6 @@ python3 eat/build.py --mode standalone
 预览环境建议绑定另一份测试数据库，以免预览操作改动正式菜单。数据库未绑定或未建表时会提示服务未连接，点击“同步”可查看错误并重试。
 
 官方参考：[Pages D1 绑定](https://developers.cloudflare.com/pages/functions/bindings/)、[Pages 高级模式](https://developers.cloudflare.com/pages/functions/advanced-mode/)。
-
-## 随时合并主仓库更新
-
-推荐正常 merge，保留 fork 的提交历史：
-
-```sh
-# 仅首次需要；如果已有 upstream，先检查 git remote -v。
-git remote add upstream https://github.com/cmliu/edgetunnel.git
-
-# 合并前先提交或妥善保存本机修改。
-git switch main
-git pull --ff-only origin main
-git fetch upstream main
-git merge --no-edit upstream/main
-
-# 校验、重建、推送。
-python3 eat/build.py
-node --test eat/tests/test_worker.mjs
-git push origin main
-```
-
-也可在 GitHub Actions 手动运行现有 **Upstream Sync**。它原本包含每天定时同步；fork 可能需要在 Actions 页面启用工作流。由于新增内容位于 `eat/`，上游 `_worker.js` 的更新通常无需解决 Eat 相关冲突。若将来上游也新增同名目录或改掉 Worker 导出接口，仍需人工处理，不保证永远无冲突。不要选择会丢弃 fork 自有提交的强制对齐操作。
-
-**Eat checks** 会在源码/上游入口更新时执行，并在 Upstream Sync 成功结束后再次校验默认分支，覆盖自动同步使用 GITHUB_TOKEN 推送不触发普通 push 工作流的情况。CI 产物可从 Actions 下载。
 
 ## 同步与保存约定
 
@@ -132,11 +58,11 @@ git push origin main
 需要 Python 3.11+、Node.js 22+（CI 使用 24）。构建和路由测试不需要 npm 包。
 
 ```sh
-python3 eat/build.py
-python3 eat/build.py --mode standalone
-node --test eat/tests/test_worker.mjs
+python3 build.py
+python3 build.py --mode standalone
+node --test pages/tests/test_routes.mjs
 
-python3 -m pip install -r eat/tests/requirements.txt
+python3 -m pip install -r pages/tests/requirements.txt
 python3 -m playwright install chromium
 python3 eat/tests/test_cloud.py
 python3 eat/tests/test_browser.py

@@ -6,7 +6,7 @@ from playwright.sync_api import sync_playwright, expect
 from backend import Backend
 
 root=Path(__file__).resolve().parents[2]
-subprocess.run(['python3',str(root/'eat/build.py'),'--mode','standalone'],check=True)
+subprocess.run(['python3',str(root/'build.py'),'--mode','standalone'],check=True)
 html=json.loads((root/'dist/standalone/_worker.js/draw-page.js').read_text().splitlines()[0].removeprefix('export const DRAW_HTML = ').removesuffix(';'))
 with sync_playwright() as p:
     browser=p.chromium.launch(executable_path=os.environ.get('CHROME_BIN'),headless=True)

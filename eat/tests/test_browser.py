@@ -25,8 +25,8 @@ with sync_playwright() as p:
    route.fulfill(status=304,body='');return
   route.fulfill(json=shared)
  # Verify the actual self-contained deployment HTML, not just the source preview.
- subprocess.run(['python3', str(root/'eat/build.py'), '--mode', 'standalone'], check=True)
- module=(root/'dist/standalone/_worker.js/page.js').read_text()
+ subprocess.run(['python3', str(root/'build.py'), '--mode', 'standalone'], check=True)
+ module=(root/'dist/standalone/_worker.js/eat-page.js').read_text()
  html=json.loads(module.splitlines()[0].removeprefix('export const EAT_HTML = ').removesuffix(';'))
  assert '/eat/styles.css' not in html and '<script src="/eat/app.js">' not in html
  page.route('**/eat/',lambda route:route.fulfill(content_type='text/html',body=html))

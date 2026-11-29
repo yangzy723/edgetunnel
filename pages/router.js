@@ -1,17 +1,17 @@
 import {
   eatPoolAPI,
   eatMealsAPI
-} from './api.js';
+} from './eat-api.js';
 import {
   EAT_HTML, EAT_ETAG
-} from './page.js';
+} from './eat-page.js';
 import { DRAW_HTML, DRAW_ETAG } from './draw-page.js';
 import { drawAPI } from './draw-api.js';
 import { STOCK_HTML, STOCK_ETAG } from './stock-page.js';
 import { stockAPI } from './stock-api.js';
 
 // Returning null delegates the original Request, env and ctx to the host application.
-export async function handleEat(request, env) {
+export async function handleAppRoutes(request, env) {
   if ((request.headers.get('Upgrade') || '').trim()) return null;
   const {
     pathname
@@ -51,7 +51,7 @@ export async function handleEat(request, env) {
 // Also works without the upstream project, as a separate Pages/Workers application.
 export default {
   async fetch(request, env, ctx) {
-    const response = await handleEat(request, env, ctx);
+    const response = await handleAppRoutes(request, env, ctx);
     if (response) return response;
     const url = new URL(request.url);
     if (url.pathname === '/' && ['GET', 'HEAD'].includes(request.method)) {

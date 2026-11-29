@@ -65,7 +65,7 @@ def wait_for_replay(page, step, checkpoint):
 
 
 root=Path(__file__).resolve().parents[2]
-subprocess.run(['python3',str(root/'eat/build.py'),'--mode','standalone'],check=True)
+subprocess.run(['python3',str(root/'build.py'),'--mode','standalone'],check=True)
 class AssetHandler(SimpleHTTPRequestHandler):
     # Match Pages byte-range support; Python's basic server cannot test media seeking.
     def do_GET(self):

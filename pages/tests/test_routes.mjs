@@ -9,15 +9,48 @@ import { createHash } from 'node:crypto';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const python = process.env.PYTHON || 'python3';
-const build = (mode, out) => execFileSync(python, [join(root, 'eat/build.py'), '--mode', mode, '--out', out]);
+const build = (mode, out) => execFileSync(python, [join(root, 'build.py'), '--mode', mode, '--out', out]);
+
+async function outputFiles(folder) {
+  const files = {};
+  for (const entry of await readdir(folder, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      for (const [name, value] of Object.entries(await outputFiles(join(folder, entry.name)))) {
+        files[entry.name + '/' + name] = value;
+      }
+    } else {
+      files[entry.name] = await readFile(join(folder, entry.name));
+    }
+  }
+  return files;
+}
 
 async function fixture(t, mode) {
-  const dir = await mkdtemp(join(tmpdir(), 'eat-build-'));
+  const dir = await mkdtemp(join(tmpdir(), 'pages-build-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const out = join(dir, mode);
   build(mode, out);
   return { dir, out, modules: join(out, '_worker.js') };
 }
+
+test('legacy deployment command produces the same site from any working directory', async t => {
+  for (const mode of ['combined', 'standalone']) {
+    const { dir, out } = await fixture(t, mode);
+    const legacy = join(dir, 'legacy');
+    execFileSync(python, [join(root, 'eat/build.py'), '--mode', mode, '--out', legacy], { cwd: dir });
+    assert.deepEqual(await outputFiles(legacy), await outputFiles(out));
+    const external = join(dir, 'external');
+    execFileSync(python, [join(root, 'build.py'), '--mode', mode, '--out', external], { cwd: dir });
+    assert.deepEqual(await outputFiles(external), await outputFiles(out));
+  }
+});
+
+test('build refuses output in source and repository metadata directories', () => {
+  for (const path of ['', 'pages', 'pages/tests/output', 'eat', 'draw', 'music', 'stock-game', '.git', '.github']) {
+    assert.throws(() => execFileSync(python, [join(root, 'build.py'), '--out', join(root, path)], { stdio: 'pipe' }),
+      error => /Use an output directory outside/.test(error.stderr.toString()));
+  }
+});
 
  test('combined build keeps upstream byte-identical and is repeatable', async t => {
   const { out, modules } = await fixture(t, 'combined');
@@ -165,7 +198,7 @@ test('stock page, assets and D1 routes join both builds without changing host ro
 
 test('pool revalidation returns no menu body and new food icons survive saves', async t => {
   const { modules } = await fixture(t, 'standalone');
-  const { eatPoolAPI } = await import(pathToFileURL(join(modules, 'api.js')));
+  const { eatPoolAPI } = await import(pathToFileURL(join(modules, 'eat-api.js')));
   let row = { revision: 3, shops: '[]', updated_at: 'today' };
   const env = { EAT_DB: { withSession() { return { prepare(query) {
     return {
@@ -200,7 +233,7 @@ test('pool revalidation returns no menu body and new food icons survive saves', 
 
 test('both Eat APIs reject invalid and oversized bodies before accessing D1', async t => {
   const { modules } = await fixture(t, 'standalone');
-  const { eatPoolAPI, eatMealsAPI } = await import(pathToFileURL(join(modules, 'api.js')));
+  const { eatPoolAPI, eatMealsAPI } = await import(pathToFileURL(join(modules, 'eat-api.js')));
   const env = { EAT_DB: { withSession() { assert.fail('Rejected input must not access D1'); } } };
   for (const [path, api, method, limit] of [
     ['pool', eatPoolAPI, 'PUT', 100000],

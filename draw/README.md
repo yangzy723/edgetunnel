@@ -1,8 +1,8 @@
 # 兴享好礼 /draw
 
 与 Eat 同一域名下的独立抽奖页面，入口为 `/draw` 或 `/draw/`。
-沿用当前 Cloudflare Pages 构建命令 `python3 eat/build.py` 和输出目录 `dist/combined`，无需增加域名。云端配置复用 `EAT_DB` 数据库，管理密码通过运行时变量和密钥配置。
-独立构建 `python3 eat/build.py --mode standalone` 同样包含该页面。
+统一构建与部署见 [Pages 说明](../pages/README.md)。Cloudflare Pages 构建命令 `python3 build.py` 和输出目录 `dist/combined`，无需增加域名。云端配置复用 `EAT_DB` 数据库，管理密码通过运行时变量和密钥配置。
+独立构建 `python3 build.py --mode standalone` 同样包含该页面。
 
 默认六类礼品：A5 计划本、维达抽纸、山茶花垃圾袋、金属手机支架、竹节随行杯、折叠环保袋。
 抽纸默认每份 2 包，其余默认每份 1 件（单位可修改）。默认权重按本次礼品份数设置：计划本 30、抽纸 24（48 包，每份 2 包）、垃圾袋 16、支架 20、杯子 20、购物袋 30。全部开启时总权重 140；权重不扣减，不作为库存。
@@ -35,9 +35,9 @@
 验证：
 
 ```sh
-python3 eat/build.py
-node --test eat/tests/test_worker.mjs
-# 安装 eat/tests/requirements.txt 中的 Playwright 后运行，CHROME_BIN 可指定已有 Chromium。
+python3 build.py
+node --test pages/tests/test_routes.mjs
+# 安装 pages/tests/requirements.txt 中的 Playwright 后运行，CHROME_BIN 可指定已有 Chromium。
 python3 draw/tests/test_draw.py
 python3 draw/tests/test_shared.py
 python3 draw/tests/test_polling.py

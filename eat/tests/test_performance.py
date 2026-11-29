@@ -6,8 +6,8 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
 root = Path(__file__).resolve().parents[2]
-subprocess.run(['python3', str(root / 'eat/build.py'), '--mode', 'standalone'], check=True)
-module = (root / 'dist/standalone/_worker.js/page.js').read_text()
+subprocess.run(['python3', str(root / 'build.py'), '--mode', 'standalone'], check=True)
+module = (root / 'dist/standalone/_worker.js/eat-page.js').read_text()
 html = json.loads(module.splitlines()[0].removeprefix('export const EAT_HTML = ').removesuffix(';'))
 url = 'https://eat.test/eat/'
 icons = ['🥣', '🥩', '🍝', '🍛', '🍚', '🍢', '🌮', '🦞', '🥐', '🥗']

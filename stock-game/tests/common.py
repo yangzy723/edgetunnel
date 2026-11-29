@@ -49,7 +49,7 @@ def server():
         port = sock.getsockname()[1]
     with tempfile.TemporaryDirectory(prefix="opening-bell-test-") as tmp:
         directory = Path(tmp)
-        subprocess.run([sys.executable,str(ROOT.parent / "eat/build.py"),"--out",str(directory / "site")],check=True,capture_output=True)
+        subprocess.run([sys.executable,str(ROOT.parent / "build.py"),"--out",str(directory / "site")],check=True,capture_output=True)
         (directory / ".dev.vars").write_text("STOCK_ADMIN_PASSWORD=" + PASSWORD)
         env = {**os.environ, "WRANGLER_SEND_METRICS": "false",
                "WRANGLER_LOG_PATH": str(directory / "wrangler.log")}

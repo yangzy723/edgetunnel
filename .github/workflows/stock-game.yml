@@ -1,9 +1,9 @@
 name: Stock game
 on:
   push:
-    paths: ['stock-game/**', 'eat/build.py', 'eat/worker.js', '.github/workflows/stock-game.yml']
+    paths: ['stock-game/**', 'build.py', 'pages/**', 'eat/**', 'draw/**', 'music/**', '_worker.js', '.github/workflows/stock-game.yml']
   pull_request:
-    paths: ['stock-game/**', 'eat/build.py', 'eat/worker.js', '.github/workflows/stock-game.yml']
+    paths: ['stock-game/**', 'build.py', 'pages/**', 'eat/**', 'draw/**', 'music/**', '_worker.js', '.github/workflows/stock-game.yml']
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -23,7 +23,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
-      - run: python3 -m pip install -r tests/requirements.txt
+      - run: python3 -m pip install -r ../pages/tests/requirements.txt
       - run: python3 -m playwright install --with-deps chromium
       - run: npm run test:browser
       - uses: actions/upload-artifact@v4

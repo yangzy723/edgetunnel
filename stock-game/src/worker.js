@@ -1,4 +1,4 @@
-// Local preview only. Production /stock routes are included by eat/build.py in the existing Pages app.
+// Local preview only. Production /stock routes are included by build.py in the existing Pages app.
 import { stockAPI } from './api.js';
 export default {
   async fetch(request,env){
