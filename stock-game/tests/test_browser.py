@@ -41,7 +41,7 @@ with server() as base, sync_playwright() as p:
     assert page.locator("#order-button").is_disabled()
     s = admin.call("state")
     admin.call("admin/control", {"action":"start","version":s["version"]})
-    expect(page.locator("#order-button")).to_be_enabled()
+    expect(page.locator("#order-button")).to_be_enabled(timeout=12000)
     page.locator("#quantity").fill("100")
     page.locator("#order-button").click()
     # Simulate a lost response AFTER the server has committed the fill.

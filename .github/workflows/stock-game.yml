@@ -1,9 +1,9 @@
 name: Stock game
 on:
   push:
-    paths: ['stock-game/**', '.github/workflows/stock-game.yml']
+    paths: ['stock-game/**', 'eat/build.py', 'eat/worker.js', '.github/workflows/stock-game.yml']
   pull_request:
-    paths: ['stock-game/**', '.github/workflows/stock-game.yml']
+    paths: ['stock-game/**', 'eat/build.py', 'eat/worker.js', '.github/workflows/stock-game.yml']
 jobs:
   verify:
     runs-on: ubuntu-24.04

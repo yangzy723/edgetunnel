@@ -1,4 +1,4 @@
-"""Exercise the real Worker/SQLite runtime in an isolated temporary project."""
+"""Exercise the production Pages bundle with an isolated real D1 database."""
 import contextlib
 import http.cookiejar
 import json
@@ -8,6 +8,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -34,7 +35,7 @@ class Client:
             response = error
         raw = response.read().decode("utf-8-sig")
         result = json.loads(raw) if "application/json" in response.headers.get("Content-Type", "") else raw
-        assert response.code == status, (path, response.code, result)
+        assert response.code in (status if isinstance(status,tuple) else (status,)), (path, response.code, result)
         return result
 
 
@@ -48,17 +49,16 @@ def server():
         port = sock.getsockname()[1]
     with tempfile.TemporaryDirectory(prefix="opening-bell-test-") as tmp:
         directory = Path(tmp)
-        for name in ("src", "public"):
-            shutil.copytree(ROOT / name, directory / name)
-        shutil.copy(ROOT / "wrangler.jsonc", directory / "wrangler.jsonc")
+        subprocess.run([sys.executable,str(ROOT.parent / "eat/build.py"),"--out",str(directory / "site")],check=True,capture_output=True)
         (directory / ".dev.vars").write_text("STOCK_ADMIN_PASSWORD=" + PASSWORD)
         env = {**os.environ, "WRANGLER_SEND_METRICS": "false",
                "WRANGLER_LOG_PATH": str(directory / "wrangler.log")}
         log = open(directory / "server.log", "w+")
         process = subprocess.Popen([node, str(ROOT / "node_modules/wrangler/bin/wrangler.js"),
-            "dev", "--ip", "127.0.0.1", "--port", str(port), "--inspector-port", "0"],
+            "pages", "dev", str(directory / "site"), "--d1", "STOCK_DB", "--compatibility-date", "2026-08-26",
+            "--ip", "127.0.0.1", "--port", str(port), "--inspector-port", "0"],
             cwd=directory, env=env, stdout=log, stderr=log, start_new_session=True)
-        base = "http://127.0.0.1:" + str(port)
+        base = "http://127.0.0.1:" + str(port) + "/stock"
         try:
             for _ in range(200):
                 if process.poll() is not None:

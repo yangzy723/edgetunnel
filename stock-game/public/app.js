@@ -17,9 +17,9 @@ const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
 document.querySelectorAll("[data-icon]").forEach(el => { el.innerHTML = icon(el.dataset.icon); });
 
 let state, player = null, host = null, selected, side = "buy", quantity = 100;
-let socket, reconnectTimer, refreshTimer, toastTimer, refreshPromise, refreshAgain = false;
+let refreshTimer, toastTimer, refreshPromise, refreshAgain = false, pollTimer, pollBusy = false, lastFullSync = 0;
 let pendingOrder = null, orderInFlight = false, uncertainOrder = false, newCodes = [];
-let reconnectDelay = 1000, lastView = "", draftScenario = "", draftDirty = false;
+let lastView = "", draftScenario = "", draftDirty = false;
 let deferredRender = false;
 let quoteSearch = "", quoteSort = "default", quoteDirection = -1, chartMode = "chart";
 const main = $("#main"), dialog = $("#dialog");
@@ -31,7 +31,7 @@ function toast(message) {
   toastTimer = setTimeout(() => $("#toast").classList.remove("visible"), 4000);
 }
 async function api(path, data) {
-  const response = await fetch(`/api/${path}`, { method:data === undefined ? "GET" : "POST", credentials:"same-origin", headers:data === undefined ? {} : {"Content-Type":"application/json"}, body:data === undefined ? undefined : JSON.stringify(data) });
+  const response = await fetch(`/stock/api/${path}`, { method:data === undefined ? "GET" : "POST", credentials:"same-origin", headers:data === undefined ? {} : {"Content-Type":"application/json"}, body:data === undefined ? undefined : JSON.stringify(data) });
   const result = await response.json();
   if (!response.ok) { const e = new Error(result.error || "操作失败，请重试。"); e.status = response.status; throw e; }
   return result;
@@ -124,8 +124,8 @@ function hostView() {
   if (!host) return `<section class="card host-login"><div class="host-icon">${icon("settings")}</div><h1>主持人控制台</h1><p class="subtitle">管理参赛账户、行情与交易状态。</p><form id="host-login" class="form-stack"><label class="field" for="host-password">主持人密码<input id="host-password" type="password" required autocomplete="current-password" maxlength="200"></label><p class="form-error" id="host-error" role="alert"></p><button class="button full">验证并进入</button></form></section>`;
   const labels = { start:"开始比赛",pause:"暂停交易",resume:"开放交易",next:"发布下一轮",end:"结束比赛",scenario:"更新活动剧本",create_participants:"生成参与名额" };
   const s = host.scenario;
-  return `${heading("比赛管理", `已登录 ${host.players.filter(p=>p.joined).length} 人 / 已生成 ${host.players.length} 个名额`)}<div class="host-grid"><section class="card host-card"><h2>交易与轮次</h2><p class="subtitle">先暂停交易，再发布下一轮行情。发布后需要手动开放交易。</p><div class="detail-row"><span>当前轮次</span><strong>第 ${state.round} / ${state.totalRounds} 轮 · ${esc(state.roundTitle)}</strong></div><div class="control-buttons">${state.phase==="waiting"?'<button class="button" data-control="start">开始比赛</button>':""}${state.phase==="open"?'<button class="button" data-control="pause">暂停交易</button>':""}${state.phase==="paused"?`<button class="button" data-control="resume">开放本轮交易</button><button class="button secondary" data-control="next" ${state.round>=state.totalRounds?"disabled":""}>发布下一轮</button><button class="button danger" data-control="end">结束比赛</button>`:""}</div>${state.phase==="ended"?'<div class="host-notice">比赛已封盘，资产与排名已固定。新活动请使用新的 CONTEST_ID。</div>':""}<div class="timeline">${s.rounds.map((r,i)=>`<div class="timeline-item ${i+1===state.round?"current":""}"><span>R${i+1} · ${esc(r.title)}</span><small>${i+1<state.round?"已发布":i+1===state.round?"当前轮次":"未发布"}</small></div>`).join("")}</div><div class="host-tools"><a class="button ghost small" href="#screen">打开现场大屏</a><button class="button ghost small" id="host-logout">退出主持人</button></div></section>
-    <section class="card host-card"><h2>发放参与码</h2><p class="subtitle">一人一码，可跨设备恢复账户。生成后请立即保存，服务端只保留凭证哈希。</p><form id="create-codes" class="form-stack"><label class="field" for="code-count">本批生成数量<input id="code-count" type="number" min="1" max="100" value="20" required inputmode="numeric"></label><button class="button secondary" ${state.phase==="ended"?"disabled":""}>生成参与码</button></form>${newCodes.length?`<div class="code-result">${newCodes.map((c,i)=>`<code>${i+1}. ${esc(c.code.match(/.{1,4}/g).join("-"))}</code>`).join("")}</div><button class="text-button" id="download-codes">下载本批参与码 CSV</button>`:""}<div class="section-heading"><h2>导出活动数据</h2></div><div class="host-tools"><a class="button ghost small" href="/api/admin/export">导出排行榜</a><a class="button ghost small" href="/api/admin/export?kind=trades">导出成交记录</a></div><div class="section-heading"><h2>最近操作</h2></div><ul class="audit-list">${host.audit.slice(0,6).map(a=>`<li><span>${esc(labels[a.action] || a.action)}</span><time>${new Date(a.created).toLocaleTimeString("zh-CN",{hour12:false})}</time></li>`).join("") || "尚无操作记录"}</ul></section>
+  return `${heading("比赛管理", `已登录 ${host.players.filter(p=>p.joined).length} 人 / 已生成 ${host.players.length} 个名额`)}<div class="host-grid"><section class="card host-card"><h2>交易与轮次</h2><p class="subtitle">先暂停交易，再发布下一轮行情。发布后需要手动开放交易。</p><div class="detail-row"><span>当前轮次</span><strong>第 ${state.round} / ${state.totalRounds} 轮 · ${esc(state.roundTitle)}</strong></div><div class="control-buttons">${state.phase==="waiting"?'<button class="button" data-control="start">开始比赛</button>':""}${state.phase==="open"?'<button class="button" data-control="pause">暂停交易</button>':""}${state.phase==="paused"?`<button class="button" data-control="resume">开放本轮交易</button><button class="button secondary" data-control="next" ${state.round>=state.totalRounds?"disabled":""}>发布下一轮</button><button class="button danger" data-control="end">结束比赛</button>`:""}</div>${state.phase==="ended"?'<div class="host-notice">比赛已封盘，请导出成绩。新比赛请联系管理员创建。</div>':""}<div class="timeline">${s.rounds.map((r,i)=>`<div class="timeline-item ${i+1===state.round?"current":""}"><span>R${i+1} · ${esc(r.title)}</span><small>${i+1<state.round?"已发布":i+1===state.round?"当前轮次":"未发布"}</small></div>`).join("")}</div><div class="host-tools"><a class="button ghost small" href="#screen">打开现场大屏</a><button class="button ghost small" id="host-logout">退出主持人</button></div></section>
+    <section class="card host-card"><h2>发放参与码</h2><p class="subtitle">一人一码，可跨设备恢复账户。生成后请立即保存，服务端只保留凭证哈希。</p><form id="create-codes" class="form-stack"><label class="field" for="code-count">本批生成数量<input id="code-count" type="number" min="1" max="100" value="20" required inputmode="numeric"></label><button class="button secondary" ${state.phase==="ended"?"disabled":""}>生成参与码</button></form>${newCodes.length?`<div class="code-result">${newCodes.map((c,i)=>`<code>${i+1}. ${esc(c.code.match(/.{1,4}/g).join("-"))}</code>`).join("")}</div><button class="text-button" id="download-codes">下载本批参与码 CSV</button>`:""}<div class="section-heading"><h2>导出活动数据</h2></div><div class="host-tools"><a class="button ghost small" href="/stock/api/admin/export">导出排行榜</a><a class="button ghost small" href="/stock/api/admin/export?kind=trades">导出成交记录</a></div><div class="section-heading"><h2>最近操作</h2></div><ul class="audit-list">${host.audit.slice(0,6).map(a=>`<li><span>${esc(labels[a.action] || a.action)}</span><time>${new Date(a.created).toLocaleTimeString("zh-CN",{hour12:false})}</time></li>`).join("") || "尚无操作记录"}</ul></section>
     <section class="card host-card wide"><h2>活动剧本</h2><p class="subtitle">开赛前可编辑股票、每轮新闻和价格。价格单位为分，例如 2400 表示 ¥24.00。未来行情仅主持人可见。</p><div class="host-tools"><button class="button ghost small" id="download-scenario">下载当前剧本</button><label class="button ghost small" for="import-scenario">导入 JSON 剧本<input id="import-scenario" type="file" accept="application/json,.json" hidden ${state.phase!=="waiting"?"disabled":""}></label></div><form id="scenario-form" class="form-stack"><label class="field" for="scenario-editor">剧本内容<textarea id="scenario-editor" class="scenario-editor" spellcheck="false" ${state.phase!=="waiting"?"readonly":""}>${esc(draftDirty?draftScenario:JSON.stringify(s,null,2))}</textarea></label><p class="form-error" id="scenario-error" role="alert"></p><button class="button" ${state.phase!=="waiting"?"disabled":""}>保存活动剧本</button></form></section></div>`;
 }
 function screen() {
@@ -153,10 +153,11 @@ async function refresh(force = false) {
   refreshPromise = (async()=>{
     try {
       const [next,me] = await Promise.all([api("state"),api("me")]);
-      state=next;player=me; selected=state.stocks.some(q=>q.symbol===selected)?selected:state.stocks[0].symbol;
+      state=next;player=me;lastFullSync=Date.now();connection("已同步",true); selected=state.stocks.some(q=>q.symbol===selected)?selected:state.stocks[0].symbol;
       if (view()==="admin") { try {host=await api("admin/state");} catch(e) {if(e.status===401)host=null;else throw e;} }
       render(force);
     } catch(e) {
+      connection("同步失败");
       if (!state) main.innerHTML=`<section class="card error-panel"><h1>暂时未能连接交易大厅</h1><p>${esc(e.message)}</p><button class="button" id="retry-load">重新连接</button></section>`;
       else toast(e.message || "网络暂时不可用，正在尝试重连。");
       $("#retry-load")?.addEventListener("click",()=>refresh(true));
@@ -166,18 +167,21 @@ async function refresh(force = false) {
 }
 function scheduleRefresh() {clearTimeout(refreshTimer);refreshTimer=setTimeout(()=>refresh(),180);}
 function connection(text,live=false){$("#connection").textContent=text;$("#connection").classList.toggle("live",live);}
-function connect() {
-  clearTimeout(reconnectTimer);
-  if (socket && [WebSocket.OPEN,WebSocket.CONNECTING].includes(socket.readyState)) return;
-  socket = new WebSocket(`${location.protocol==="https:"?"wss":"ws"}://${location.host}/api/events`);
-  socket.onopen=()=>{connection("实时同步",true);reconnectDelay=1000;refresh();};
-  socket.onmessage=e=>{if(e.data!=="pong")scheduleRefresh();};
-  socket.onclose=()=>{connection("正在重连");reconnectTimer=setTimeout(connect,reconnectDelay);reconnectDelay=Math.min(15000,reconnectDelay*1.8);};
-  socket.onerror=()=>socket.close();
+async function poll() {
+  if(pollBusy)return;
+  pollBusy=true;
+  try {
+    if(document.visibilityState==="visible"){
+      const latest=await api("status");
+      if(!state||latest.revision!==state.revision||Date.now()-lastFullSync>60000)await refresh();
+      else connection("已同步",true);
+    }
+  }catch{connection("正在重连");}
+  finally{pollBusy=false;clearTimeout(pollTimer);pollTimer=setTimeout(poll,5000);}
 }
-setInterval(()=>{if(socket?.readyState===WebSocket.OPEN)socket.send("ping");else if(document.visibilityState==="visible")refresh();},25000);
-document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"){refresh();connect();}});
-window.addEventListener("online",()=>{refresh();connect();});
+function resumeSync(){clearTimeout(pollTimer);refresh(true);pollTimer=setTimeout(poll,5000);}
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")resumeSync();});
+window.addEventListener("online",resumeSync);
 window.addEventListener("hashchange",async()=>{if(view()==="admin")await refresh(true);else render(true);window.scrollTo({top:0});});
 
 function openDialog(html) { $("#dialog-content").innerHTML=html; if(!dialog.open)dialog.showModal(); $("#close-dialog")?.addEventListener("click",closeDialog); }
@@ -257,4 +261,4 @@ function controlDialog(action) {
   $("#cancel-control").onclick=()=>dialog.close();
   $("#confirm-control").onclick=async e=>{e.target.disabled=true;try{await api("admin/control",{action,version});dialog.close();await refresh(true);toast("活动状态已更新。");}catch(err){$("#control-error").textContent=err.message;e.target.disabled=false;}};
 }
-refresh(true);connect();
+resumeSync();

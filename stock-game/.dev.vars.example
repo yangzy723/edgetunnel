@@ -1,2 +1,2 @@
-# Copy to .dev.vars for local development; use wrangler secret put STOCK_ADMIN_PASSWORD in production.
+# Copy to .dev.vars locally; set STOCK_ADMIN_PASSWORD in the existing Pages project's Variables and Secrets in production.
 STOCK_ADMIN_PASSWORD=replace-with-your-local-password

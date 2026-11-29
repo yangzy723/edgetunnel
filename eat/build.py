@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the management adapter, Eat, Draw and static music pages for Cloudflare Pages."""
+"""Build the management adapter, Eat, Draw, Stock and music pages for Cloudflare Pages."""
 import argparse
 import hashlib
 import json
@@ -36,7 +36,7 @@ def write_page(modules, name, html):
 
 def build(mode='combined', output=None):
     target = Path(output).resolve() if output else ROOT / 'dist' / mode
-    sources = (APP, ROOT / 'draw', ROOT / 'music')
+    sources = (APP, ROOT / 'draw', ROOT / 'music', ROOT / 'stock-game')
     if target == ROOT or any(target == source or source in target.parents for source in sources):
         raise ValueError('Use an output directory outside the application source directories')
     modules = target / '_worker.js'
@@ -56,10 +56,14 @@ def build(mode='combined', output=None):
             draw_html = draw_html.replace("file:'" + source.name + "'", "file:'" + filename + "'")
             draw_html = draw_html.replace('/draw/images/' + source.name, '/draw/images/' + filename)
     worker_files = {'worker.js': APP / 'worker.js', 'api.js': APP / 'api.js',
-                    'draw-api.js': draw / 'api.js', 'model.js': draw / 'model.js'}
+                    'draw-api.js': draw / 'api.js', 'model.js': draw / 'model.js',
+                    'stock-api.js': ROOT / 'stock-game' / 'src' / 'api.js',
+                    'stock-scenario.js': ROOT / 'stock-game' / 'src' / 'scenario.js'}
     if mode == 'combined':
         worker_files.update({'upstream.js': ROOT / '_worker.js', 'index.js': APP / 'combined.js'})
     content = {name: source.read_bytes() for name, source in worker_files.items()}
+    content['stock-api.js'] = content['stock-api.js'].replace(b'"./scenario.js"', b'"./stock-scenario.js"')
+    stock_html = (ROOT / 'stock-game' / 'public' / 'index.html').read_text(encoding='utf-8')
     photo_output = target / 'draw' / 'images'
     if modules.is_symlink() or photo_output.is_symlink() or photo_output.parent.is_symlink():
         raise ValueError('Refusing to replace symlinked build output')
@@ -74,6 +78,14 @@ def build(mode='combined', output=None):
         (modules / 'index.js').write_text("export { default } from './worker.js';\n", encoding='utf-8')
     write_page(modules, 'eat', html)
     write_page(modules, 'draw', draw_html)
+    write_page(modules, 'stock', stock_html)
+    stock_output = target / 'stock'
+    if stock_output.is_symlink():
+        raise ValueError('Refusing to replace symlinked stock output')
+    if stock_output.exists():
+        shutil.rmtree(stock_output)
+    shutil.copytree(ROOT / 'stock-game' / 'public', stock_output,
+                    ignore=shutil.ignore_patterns('index.html', '_headers'))
     if photo_output.exists():
         shutil.rmtree(photo_output)
     photo_output.mkdir(parents=True)
@@ -83,7 +95,8 @@ def build(mode='combined', output=None):
     static_paths = ['/draw/images/*', '/music', '/music/*']
     (target / '_routes.json').write_text(json.dumps({'version': 1, 'include': ['/*'], 'exclude': static_paths}) + '\n')
     (target / '_headers').write_text(''.join(path + '\n  Cache-Control: public, max-age=31536000, immutable\n  X-Content-Type-Options: nosniff\n'
-                                           for path in ['/draw/images/*', '/music/assets/*']))
+                                           for path in ['/draw/images/*', '/music/assets/*']) +
+                                    '/stock/*\n  Cache-Control: no-cache\n  X-Content-Type-Options: nosniff\n')
     (target / '404.html').write_text('<!doctype html><meta charset="utf-8"><title>Not found</title><h1>Not found</h1>\n')
     return target
 

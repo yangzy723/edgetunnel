@@ -72,6 +72,7 @@ async function fixture(t, mode) {
     ['/eat', 'GET', { Upgrade: 'websocket' }],
     ['/eat/api/pool', 'GET', { Upgrade: 'websocket' }],
     ['/drawing', 'GET'], ['/draw/assets/missing', 'GET'], ['/draw', 'POST'],
+    ['/stockyard', 'GET'], ['/stock/unknown', 'GET'], ['/stock', 'POST'],
     ['/draw', 'GET', { Upgrade: 'websocket' }],
   ]) {
     const request = new Request(`https://example.test${path}`, { method, headers, body: method === 'POST' ? 'unchanged' : undefined });
@@ -121,6 +122,32 @@ test('draw routes serve the new page in both modes with independent cache valida
       assert.equal(head.headers.get('ETag'), tag);
       const stale = await worker.fetch(new Request(url, {headers:{'If-None-Match':'"old"'}}), {}, {});
       assert.equal(stale.status, 200);
+    }
+  }
+});
+
+test('stock page, assets and D1 routes join both builds without changing host routes', async t => {
+  for (const mode of ['combined','standalone']) {
+    const { modules, out } = await fixture(t,mode);
+    const { default:worker } = await import(pathToFileURL(join(modules,'index.js')));
+    for (const path of ['/stock','/stock/']) {
+      const response = await worker.fetch(new Request('https://example.test'+path),{},{});
+      assert.equal(response.status,200);
+      const html = await response.text();
+      assert.match(html,/src="\/stock\/app.js"/);
+      assert.match(html,/href="\/stock\/styles.css"/);
+      assert.match(response.headers.get('Content-Security-Policy'),/script-src 'self'/);
+      const cached = await worker.fetch(new Request('https://example.test'+path,{headers:{'If-None-Match':response.headers.get('ETag')}}),{},{});
+      assert.equal(cached.status,304);
+    }
+    const unavailable = await worker.fetch(new Request('https://example.test/stock/api/state'),{},{});
+    assert.equal(unavailable.status,503);
+    assert.match((await unavailable.json()).error,/STOCK_DB/);
+    for (const asset of ['app.js','styles.css','icon.svg']) {
+      const source = await readFile(join(out,'stock',asset),'utf8');
+      const request = new Request('https://example.test/stock/'+asset);
+      const response = await worker.fetch(request,{ASSETS:{fetch:async received=>{assert.equal(received,request);return new Response(source);}}},{});
+      assert.equal(await response.text(),source);
     }
   }
 });

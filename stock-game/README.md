@@ -2,14 +2,14 @@
 
 适合几十人、一天现场活动的初版。主办方编排虚拟股票与新闻，以轮次推进市场；参与者用独立参与码登录，按本轮固定价格买卖。
 
-这是独立 Cloudflare Workers 应用。它有自己的 Wrangler 配置、Durable Object 和数据库，不修改仓库原有的代理、eat、draw、music 页面，也不会随原有 Pages 构建自动上线。
+股票模块已接入现有 Cloudflare Pages 项目，入口为 `/stock/`。沿用当前仓库的 GitHub 自动部署与 `python3 eat/build.py` 构建命令，使用独立的 `STOCK_DB` D1 绑定保存账户和交易数据。
 
 ## 已完成
 
 - 参与者：参与码登录 / 换设备恢复、股票搜索和排序、轮次走势图 / 历史报价、整数股买卖、持仓、个人成交记录、排行榜。
 - 主持人：密码登录、批量生成并下载参与码、开赛 / 暂停 / 发布下一轮 / 开放交易 / 封盘、JSON 剧本编辑与导入、排名及成交 CSV 导出、操作记录。
-- 大屏：`/#screen` 展示已发布行情、新闻和前十名。
-- 同步：WebSocket 通知后获取最新状态，断线重连和回到前台时重新同步。
+- 大屏：`/stock/#screen` 展示已发布行情、新闻和前十名。
+- 同步：页面在前台时每 5 秒检查版本，数据变化后更新行情和账户；切回前台或网络恢复时立即同步。
 - 账务：整数分记账；资金、持仓、成交记录原子更新；相同订单重试不重复成交；价格版本校验。
 
 页面采用行情表、价格走势、买卖委托的交易终端布局，资产区显示资金、盈亏与排名。红色表示上涨 / 买入，绿色表示下跌 / 卖出。走势与最高最低价只取已经发布的轮次数据，不生成虚构的盘口、成交量或 K 线。
@@ -26,7 +26,7 @@ cp .dev.vars.example .dev.vars
 npm run dev
 ```
 
-打开 `http://127.0.0.1:8790`，主持人入口为 `/#admin`。
+打开 `http://127.0.0.1:8790/stock/`，主持人入口为 `/stock/#admin`。本地预览使用隔离的本地 D1，不连接线上数据库。
 
 首次使用流程：
 
@@ -38,27 +38,37 @@ npm run dev
 
 参与码原文只在生成时返回；服务端仅保存哈希，不能找回原码。刷新页面会丢失尚未下载的参与码，请生成后立即保存。原码可用于另一设备登录同一账户，无法同时生成另一份初始资金。
 
-## 部署到 Cloudflare
+## 部署到现有 Cloudflare Pages
 
-使用 **Workers**，不是直接把目录上传到 Pages。SQLite-backed Durable Object 由迁移自动创建，不需要手动建 D1 或 KV。
+原来的构建设置保持不变：
 
-```sh
-cd stock-game
-npm ci
-npx wrangler login
-npx wrangler secret put STOCK_ADMIN_PASSWORD
-npm run deploy
-```
+| 设置 | 内容 |
+|---|---|
+| 生产分支 | `main` |
+| 构建命令 | `python3 eat/build.py` |
+| 构建输出 | `dist/combined` |
+| 根目录 | 留空（仓库根目录） |
 
-部署完成后使用命令输出的 Workers 地址。也可以在该 Worker 的域名设置里绑定独立子域名。密码只放在 Worker 的机密中；不要写入前端、`wrangler.jsonc` 或 Git。`.dev.vars`、本地数据库、测试截图和依赖都已忽略。
+只需要配置这两个绑定：
 
-也可以在 Cloudflare 网页中打开 `opening-bell` Worker → 设置 → 变量和密钥，添加类型为“密钥 / Secret”、名称为 `STOCK_ADMIN_PASSWORD` 的项目，值填写主持人密码，保存并部署。它属于股票应用，不会继承现有 Pages 项目的 `ADMIN` 或 `DRAW_ADMIN_PASSWORD`。如果此前按旧说明设置了 `ADMIN_PASSWORD`，请把同一个值配置到 `STOCK_ADMIN_PASSWORD`，新版只读取新名称。
+1. Cloudflare → 存储和数据库 → D1 → 创建数据库，名称例如 `stock-game`。
+2. 打开现有 Pages 项目 → 设置 → 绑定 → 添加 D1 数据库，变量名必须是 **`STOCK_DB`**，选择新数据库。
+3. 在同一个 Pages 项目 → 设置 → 变量和密钥，设置 **`STOCK_ADMIN_PASSWORD`**，类型建议选择“密钥 / Secret”。已经设置的值可以继续使用。
+4. 保存后重新部署最新的 `main`。如使用预览部署，也要在预览环境配置对应绑定。
 
-`wrangler.jsonc` 中：
+不需要新建 Worker、修改兼容日期或运行 SQL 初始化脚本。应用首次访问会自动创建 `stock_` 前缀的数据表。现有 `EAT_DB`、`KV` 和其他页面的变量保持原样。
 
-- `name` 是独立 Worker 名称，上线前可改成自己的名称。
-- `CONTEST_ID` 是本次比赛的数据标识。**重新部署相同 ID 会保留原比赛**，不会重新发放资金。
-- 新活动请换一个 `CONTEST_ID` 后部署。旧比赛仍保存在其 Durable Object 中；切回旧 ID 可恢复访问。初版一个 Worker 同时展示一场比赛。
+上线入口（以实际域名为准）：
+
+- 交易页面：`https://yangzy723.pages.dev/stock/`
+- 主持人后台：`https://yangzy723.pages.dev/stock/#admin`
+- 现场大屏：`https://yangzy723.pages.dev/stock/#screen`
+
+后续 push 继续触发原 Pages 的自动更新，重新部署会保留 D1 中的数据。一份 `STOCK_DB` 对应一场比赛。新活动需要先导出成绩，再创建新的 D1 并将 `STOCK_DB` 指向它；旧数据库可保留作归档。
+
+`wrangler.jsonc` 和 `src/worker.js` 仅用于本地预览；生产构建由 `eat/build.py` 生成，不读取这里的本地数据库 ID。密码不要写入前端或 Git。
+
+如果曾经部署过早期独立 Worker 版本，它的数据不会自动迁移到 D1，请先导出留档。本版本直接使用现有 Pages 与 D1，不需要继续部署那个 Worker。
 
 当前实现每场最多生成 200 个名额，适合本次几十人的活动。上线后请先用实际网络和几台手机彩排，确认账号、同步和主持人操作。
 
@@ -95,11 +105,12 @@ npm run deploy
 ```text
 public/           无前端框架、无外部字体或图表依赖
 src/scenario.js   服务端默认剧本与输入校验
-src/worker.js     路由、会话、SQLite 账本与 WebSocket
-tests/           隔离的真实 Worker API / 浏览器测试
+src/api.js        Pages 路由、会话与 D1 原子成交
+src/worker.js     本地预览入口
+tests/            隔离的真实 Pages / D1 API 与浏览器测试
 ```
 
-每场比赛一个 SQLite-backed Durable Object，作为唯一账本；没有 D1/KV 双写。资金和交易均使用同步事务，不跨异步请求读改写。实时通道只广播刷新通知，不发送账户信息；账户持仓和流水需要自己的会话，主持人导出除外。
+D1 是唯一账本，不使用 KV 保存资金。成交记录认领、余额更新、持仓更新和版本更新在同一 D1 batch 事务中完成，依靠唯一订单编号与执行标记防止重复扣款；报价版本和资金 / 持仓限制由数据库中的条件判断验证。公开状态用同一 batch 读取一致快照，账户持仓和流水需要自己的会话，主持人导出除外。
 
 ```sh
 npm run check
@@ -109,6 +120,6 @@ python3 -m playwright install chromium
 npm run test:browser
 ```
 
-测试自动启动临时 Worker 并清理，不会操作本地日常预览的比赛数据。macOS 优先使用已安装 Chrome；也可用 `CHROME_BIN` 指定浏览器路径。浏览器截图输出到忽略的 `test-output/`。
+测试自动构建实际 `dist/combined` Pages 产物并启动隔离 D1 环境，结束后清理，不会操作本地日常预览的比赛数据。macOS 优先使用已安装 Chrome；也可用 `CHROME_BIN` 指定浏览器路径。浏览器截图输出到忽略的 `test-output/`。
 
 初版没有多赛事选择、参与码补发、自动计时、撮合交易和账户删除后台。比赛数据保存在 Cloudflare，CSV 方便另外留档；本地 Wrangler 数据不会随部署自动上传。

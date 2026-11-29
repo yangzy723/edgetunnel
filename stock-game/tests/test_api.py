@@ -36,9 +36,11 @@ with server() as base:
     a.call("trade", {**order(state), "version": state["version"] - 1}, status=409)
     # Concurrent retry of ONE order must write ONE fill.
     payload = order(state, 100)
+    before_revision = public.call("status")["revision"]
     with ThreadPoolExecutor(max_workers=10) as pool:
         results = list(pool.map(lambda _: a.call("trade", payload), range(20)))
     assert len(set(r["trade"]["id"] for r in results)) == 1
+    assert public.call("status")["revision"] == before_revision + 1
     me = a.call("me")
     assert len(me["trades"]) == 1 and me["positions"][0]["quantity"] == 100
     price = state["stocks"][0]["price"]
@@ -53,6 +55,20 @@ with server() as base:
     me = a.call("me")
     assert me["positions"][0]["quantity"] == 150 and len(me["trades"]) == 51
     assert me["cash"] == state["initialCash"] - price * 150 - fee - max(1,round(price/1000))*50
+    # Different orders racing for the same balance/holding must never overspend or oversell.
+    def competing_order(side):
+        return b.call("trade", {**order(state,1000),"side":side},status=(200,400))
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        buys = list(pool.map(lambda _:competing_order("buy"),range(20)))
+    assert sum("trade" in result for result in buys) == 4
+    b_me = b.call("me")
+    assert b_me["cash"] == state["initialCash"] - 4*(price*1000+round(price))
+    assert b_me["positions"][0]["quantity"] == 4000
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        sells = list(pool.map(lambda _:competing_order("sell"),range(20)))
+    assert sum("trade" in result for result in sells) == 4
+    assert b.call("me")["positions"] == []
+    assert b.call("me")["cash"] == state["initialCash"] - 8*round(price)
     # Rehearse an audience entering and trading from separate sessions on one venue IP.
     audience_codes = host.call("admin/participants", {"count": 30})["codes"]
     def audience_trade(code):
@@ -91,4 +107,4 @@ with server() as base:
     a.call("logout", {})
     assert a.call("me") is None
     assert recovered.call("me") is not None
-    print("PASS: real Worker/SQLite; private sessions; host auth; hidden future quotes; concurrent/idempotent fills; exact balances; stale quotes; phase control; recovery; final ranking; exports; origin checks")
+    print("PASS: production Pages/D1; private sessions; host auth; hidden future quotes; concurrent/idempotent fills; no overspending/overselling; exact balances; stale quotes; phase control; recovery; final ranking; exports; origin checks")

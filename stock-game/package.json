@@ -6,8 +6,7 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "dev": "wrangler dev --ip 127.0.0.1 --port 8790",
-    "deploy": "wrangler deploy",
-    "check": "node --check src/worker.js && node --check src/scenario.js && node --check public/app.js",
+    "check": "node --check src/worker.js && node --check src/api.js && node --check src/scenario.js && node --check public/app.js",
     "test": "python3 tests/test_api.py",
     "test:browser": "python3 tests/test_browser.py"
   },
