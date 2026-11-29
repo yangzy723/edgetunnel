@@ -4,14 +4,24 @@ on:
     paths: ['stock-game/**', 'build.py', 'pages/**', 'eat/**', 'draw/**', 'music/**', '_worker.js', '.github/workflows/stock-game.yml']
   pull_request:
     paths: ['stock-game/**', 'build.py', 'pages/**', 'eat/**', 'draw/**', 'music/**', '_worker.js', '.github/workflows/stock-game.yml']
+  workflow_dispatch:
+  workflow_run:
+    workflows: ['Upstream Sync']
+    types: [completed]
+permissions:
+  contents: read
 jobs:
   verify:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: stock-game
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && 'main' || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

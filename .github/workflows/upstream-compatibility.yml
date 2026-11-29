@@ -1,0 +1,32 @@
+name: Upstream compatibility
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ['Upstream Sync']
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_run' && 'main' || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test compatibility audit
+        run: python3 pages/tests/test_upstream.py
+      - name: Check upstream files and additive extensions
+        run: |
+          git fetch --no-tags https://github.com/cmliu/edgetunnel.git main
+          python3 pages/check_upstream.py --ref FETCH_HEAD
