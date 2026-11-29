@@ -21,6 +21,7 @@ let socket, reconnectTimer, refreshTimer, toastTimer, refreshPromise, refreshAga
 let pendingOrder = null, orderInFlight = false, uncertainOrder = false, newCodes = [];
 let reconnectDelay = 1000, lastView = "", draftScenario = "", draftDirty = false;
 let deferredRender = false;
+let quoteSearch = "", quoteSort = "default", quoteDirection = -1, chartMode = "chart";
 const main = $("#main"), dialog = $("#dialog");
 // Let the user's click finish before applying a push update deferred while typing.
 main.addEventListener("focusout",()=>setTimeout(()=>{if(deferredRender && !dialog.open)render();},100));
@@ -35,48 +36,67 @@ async function api(path, data) {
   if (!response.ok) { const e = new Error(result.error || "操作失败，请重试。"); e.status = response.status; throw e; }
   return result;
 }
-function phaseLabel() { return { waiting:"等待开赛", open:"交易进行中", paused:"交易已暂停", ended:"比赛已收官" }[state.phase]; }
+function phaseLabel() { return { waiting:"等待开赛", open:"交易进行中", paused:"交易已暂停", ended:"比赛已结束" }[state.phase]; }
 function phasePill() { return `<span class="phase-pill ${state.phase}">${phaseLabel()}</span>`; }
 function stock() { return state.stocks.find(s => s.symbol === selected) || state.stocks[0]; }
 function position(symbol = selected) { return player?.positions.find(p => p.symbol === symbol) || { quantity:0, cost:0 }; }
 function portfolioValue() { return player ? player.positions.reduce((sum,p) => sum + p.quantity*(state.stocks.find(q => q.symbol === p.symbol)?.price || 0), 0) : 0; }
 function assets() { return player ? player.cash + portfolioValue() : state.initialCash; }
+function maxBuyQuantity(price,cash) {
+  let low=0,high=Math.min(1000000,Math.floor(cash/price));
+  while(low<high){const mid=Math.ceil((low+high)/2),amount=mid*price; if(amount+Math.max(1,Math.round(amount/1000))<=cash)low=mid;else high=mid-1;}
+  return low;
+}
 function summary() {
   const total = assets(), gain = player ? (total-state.initialCash)/state.initialCash : 0;
-  return `<div class="summary-grid">
-    <div class="summary primary"><div class="summary-label">${player ? "我的总资产" : "你的初始资金"}</div><div class="summary-value"><span class="currency">¥</span>${money(total)}</div><div class="summary-note">${player ? `${esc(player.nickname)}，让每一次判断都有价值` : "使用参与码，开启你的投资挑战"}</div></div>
-    <div class="summary"><div class="summary-label">${player ? "可用资金" : "起步方式"}</div><div class="summary-value">${player ? money(player.cash) : "轻装入场"}</div><div class="summary-note">${player ? `持仓市值 ¥${money(portfolioValue())}` : "无需注册 · 参与码登录"}</div></div>
-    <div class="summary"><div class="summary-label">${player ? "累计收益率" : "比赛进度"}</div><div class="summary-value ${player ? tone(gain) : ""}">${player ? percent(gain) : `${state.round} / ${state.totalRounds}`}</div><div class="summary-note">${player ? `累计盈亏 ${gain >= 0 ? "+" : ""}¥${money(total-state.initialCash)}` : esc(state.roundTitle)}</div></div>
-  </div>`;
+  const rank = state.ranking.find(p => p.id === player?.id)?.rank;
+  const metrics = [
+    ["总资产", player ? money(total) : "—", ""],
+    ["可用资金", player ? money(player.cash) : "—", ""],
+    ["持仓市值", player ? money(portfolioValue()) : "—", ""],
+    ["累计盈亏", player ? `${total>state.initialCash?"+":""}${money(total-state.initialCash)}` : "—", tone(gain)],
+    ["收益率", player ? percent(gain) : "—", tone(gain)],
+    ["当前排名", rank ? `${rank} / ${state.ranking.length}` : "—", ""]
+  ];
+  return `<section class="account-strip" aria-label="账户资产">${metrics.map(([label,value,color])=>`<div class="account-metric"><span>${label}</span><strong class="${color}">${value}</strong></div>`).join("")}</section>${!player?`<div class="login-notice"><span>登录后查看账户并参与交易，初始资金 ¥${money(state.initialCash)}。</span><button class="text-button" data-action="join">参与码登录</button></div>`:""}`;
 }
-function heading(title, subtitle, eyebrow = "YOUR NEXT MOVE") {
-  return `<div class="page-heading"><div><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><p class="subtitle">${subtitle}</p></div>${phasePill()}</div>`;
+function heading(title, subtitle) {
+  return `<div class="page-heading"><div><h1>${title}</h1><p class="subtitle">${subtitle}</p></div>${phasePill()}</div>`;
 }
-function spark(q) {
-  const values = q.history.map(p => p.price), min = Math.min(...values), range = Math.max(...values)-min || 1;
-  const points = values.length === 1 ? "0,18 65,18" : values.map((v,i) => `${i/(values.length-1)*65},${27-(v-min)/range*23}`).join(" ");
-  return `<svg class="spark" viewBox="0 0 65 32" fill="none" aria-hidden="true"><polyline points="${points}" stroke="${q.color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+function quoteRows() {
+  const term=quoteSearch.trim().toLowerCase();
+  let list=state.stocks.filter(q=>`${q.name} ${q.symbol} ${q.sector}`.toLowerCase().includes(term));
+  if(quoteSort!=="default")list=[...list].sort((a,b)=>quoteDirection*(quoteSort==="price"?a.price-b.price:(a.price-a.previous)/a.previous-(b.price-b.previous)/b.previous));
+  return list.length ? list.map(q=>{const change=(q.price-q.previous)/q.previous;return `<button class="quote-row ${q.symbol===selected?"selected":""}" data-stock="${esc(q.symbol)}" aria-pressed="${q.symbol===selected}"><span class="quote-name">${esc(q.name)}<small>${esc(q.symbol)}</small></span><span class="quote-number ${tone(change)}">${money(q.price)}</span><span class="quote-number ${tone(change)}">${percent(change)}</span></button>`;}).join("") : '<div class="empty">未找到相关股票</div>';
+}
+function watchlist() {
+  return `<section class="card watchlist-panel" aria-label="股票行情"><div class="panel-heading"><h2>全部股票</h2><span class="meta">${state.stocks.length} 只</span></div><label class="quote-search"><span class="sr-only">搜索股票名称、代码或行业</span><input id="quote-search" type="search" placeholder="名称 / 代码 / 行业" value="${esc(quoteSearch)}" autocomplete="off"></label><div class="quote-columns"><span>名称 / 代码</span><button data-sort="price" aria-label="按最新价排序">最新价${quoteSort==="price"?`<small>${quoteDirection===-1?"降序":"升序"}</small>`:""}</button><button data-sort="change" aria-label="按涨跌幅排序">涨跌幅${quoteSort==="change"?`<small>${quoteDirection===-1?"降序":"升序"}</small>`:""}</button></div><div id="quote-rows">${quoteRows()}</div><div class="watchlist-foot">人民币 · 每轮固定报价</div></section>`;
 }
 function chart(q) {
-  const values = q.history.map(p => p.price), base = values[0], low = Math.min(...values), high = Math.max(...values);
-  const spread = Math.max(high-low, base*.08, 20), min = Math.max(0,low-spread*.2), max = high+spread*.2;
-  const x = i => values.length === 1 ? 290 : 28+i/(values.length-1)*495;
-  const y = p => 155-(p-min)/(max-min)*128;
-  const points = values.map((p,i) => [x(i),y(p)]);
-  const path = points.map((p,i) => `${i ? "L" : "M"}${p.join(",")}`).join(" ");
-  const grid = [0,1,2,3].map(i => { const yy = 27+i*42.7, price = max-(max-min)*i/3; return `<line x1="20" y1="${yy}" x2="530" y2="${yy}" stroke="#eef1f7" stroke-dasharray="4 5"/><text x="540" y="${yy+4}">${(price/100).toFixed(1)}</text>`; }).join("");
-  const labels = points.map((p,i) => `<text x="${p[0]}" y="184" text-anchor="middle">${values.length > 10 && i%2 && i!==values.length-1 ? "" : `R${i+1}`}</text>`).join("");
-  return `<svg class="chart" viewBox="0 0 590 200" role="img" aria-label="${esc(q.name)}，${values.length} 轮历史价格，当前 ${money(q.price)} 元"><defs><linearGradient id="chart-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${q.color}" stop-opacity=".17"/><stop offset="100%" stop-color="${q.color}" stop-opacity="0"/></linearGradient></defs>${grid}${values.length>1 ? `<path d="${path} L${points.at(-1)[0]},160 L${points[0][0]},160Z" fill="url(#chart-fill)"/><path d="${path}" fill="none" stroke="${q.color}" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>` : `<line x1="28" y1="${y(base)}" x2="523" y2="${y(base)}" stroke="${q.color}" stroke-opacity=".3" stroke-dasharray="4 4"/>`}<circle cx="${points.at(-1)[0]}" cy="${points.at(-1)[1]}" r="5" fill="${q.color}" stroke="#fff" stroke-width="3"/>${labels}</svg>`;
+  const values=q.history.map(p=>p.price),base=values[0],low=Math.min(...values),high=Math.max(...values);
+  const spread=Math.max(high-low,base*.08,20),min=Math.max(0,low-spread*.2),max=high+spread*.2;
+  const x=i=>values.length===1?280:26+i/(values.length-1)*485;
+  const y=price=>155-(price-min)/(max-min)*128;
+  const points=values.map((p,i)=>[x(i),y(p)]);
+  const path=points.map((p,i)=>`${i?"L":"M"}${p.join(",")}`).join(" ");
+  const grid=[0,1,2,3].map(i=>{const yy=27+i*42.7,price=max-(max-min)*i/3;return `<line x1="20" y1="${yy}" x2="520" y2="${yy}" stroke="#e9edf2" stroke-dasharray="3 4"/><text x="530" y="${yy+4}">${(price/100).toFixed(2)}</text>`;}).join("");
+  const labels=points.map((p,i)=>`<text x="${p[0]}" y="184" text-anchor="middle">${values.length>10 && i%2 && i!==values.length-1?"":`第${i+1}轮`}</text>`).join("");
+  const hits=points.map((p,i)=>`<circle class="chart-point" cx="${p[0]}" cy="${p[1]}" r="11" fill="transparent" data-point="${i}" tabindex="0" aria-label="第 ${i+1} 轮，${money(values[i])} 元"><title>第 ${i+1} 轮 · ${money(values[i])} 元</title></circle>`).join("");
+  return `<svg class="chart" viewBox="0 0 590 200" role="group" aria-label="${esc(q.name)}已发布价格走势">${grid}${values.length>1?`<path d="${path} L${points.at(-1)[0]},160 L${points[0][0]},160Z" fill="#2868c8" fill-opacity=".04"/><path d="${path}" fill="none" stroke="#2868c8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`:`<line x1="26" y1="${y(base)}" x2="511" y2="${y(base)}" stroke="#2868c8" stroke-opacity=".35" stroke-dasharray="4 4"/>`}<circle cx="${points.at(-1)[0]}" cy="${points.at(-1)[1]}" r="3" fill="#2868c8"/>${hits}${labels}</svg>`;
 }
 function renderMarket() {
-  const q = stock(), change = (q.price-q.previous)/q.previous;
-  return `${heading("下一步，由你判断。", `第 ${state.round} / ${state.totalRounds} 轮 · ${esc(state.roundTitle)}`)}${summary()}
-  <div class="market-layout"><div>
-    <section class="card"><div class="card-head"><div class="stock-heading"><div class="stock-badge">${esc(q.name.slice(0,1))}</div><div><h2>${esc(q.name)}</h2><small>${esc(q.symbol)} · ${esc(q.sector)}</small></div></div><div class="chart-actions"><span class="meta">轮次走势</span><button class="text-button mobile-trade-jump" id="jump-to-trade">交易</button></div></div><div class="price-row"><span class="stock-price">${money(q.price)}</span><span class="change ${tone(change)}">${percent(change)}</span></div><p class="stock-description">${esc(q.description)}</p><div class="chart-wrap">${chart(q)}</div>${q.history.length === 1 ? '<p class="chart-note">行情将在主持人推进轮次后展开</p>' : ""}<div class="chart-footer"><span>本轮固定价格 · 单位：元</span><span>已发布 ${q.history.length} 轮行情</span></div></section>
-    <div class="section-heading"><h2>发现市场</h2><span class="meta">${state.stocks.length} 家虚拟公司</span></div><div class="stock-grid">${state.stocks.map(s => { const n=(s.price-s.previous)/s.previous; return `<button class="stock-tile ${s.symbol===q.symbol ? "selected" : ""}" data-stock="${esc(s.symbol)}" aria-pressed="${s.symbol===q.symbol}"><div class="tile-top"><span class="tile-name">${esc(s.name)}</span></div><div class="tile-sector">${esc(s.sector)} · ${esc(s.symbol)}</div><div class="tile-bottom"><div><div class="tile-price">${money(s.price)}</div><span class="tile-change ${tone(n)}">${percent(n)}</span></div>${spark(s)}</div></button>`; }).join("")}</div>
-  </div><aside class="market-aside"><section class="card trade-card"><h2>交易委托</h2><div class="side-tabs"><button class="side-tab ${side==="buy"?"active":""}" data-side="buy">买入</button><button class="side-tab sell ${side==="sell"?"active":""}" data-side="sell">卖出</button></div><div class="trade-name"><strong>${esc(q.name)}</strong><span class="muted">¥${money(q.price)}</span></div><label class="field" for="quantity">交易数量<div class="quantity-wrap"><input id="quantity" type="number" inputmode="numeric" min="1" max="1000000" step="1" value="${quantity}" autocomplete="off"><span>股</span></div></label><div class="quick-actions"><button data-fraction=".25">1/4 仓</button><button data-fraction=".5">半仓</button><button data-fraction="1">全部</button></div><div id="order-estimate"></div><button class="button full" id="order-button">${player ? `确认${side==="buy"?"买入":"卖出"}` : "登录后参与交易"}</button><p class="trade-hint">${state.phase==="open" ? "本轮按展示价格即时成交" : state.phase==="ended" ? "比赛已结束，可查看持仓与最终排名" : "等待主持人开放交易"}</p></section>
-    <section class="card news-card"><div class="news-heading">${icon("news")}<h2>市场快讯</h2></div><div class="news-round">ROUND ${state.round}</div><div class="news-title">${esc(state.news[0].title)}</div><p class="news-text">${esc(state.news[0].text)}</p></section><div class="rules">${icon("info")}<p>每笔交易收取 0.1% 手续费，最低 ¥0.01。支持整数股买卖，不可借款或做空。</p></div>
-  </aside></div>`;
+  const q = stock(), change = (q.price-q.previous)/q.previous, prices=q.history.map(p=>p.price);
+  const history=`<div class="table-scroll"><table class="price-history"><thead><tr><th>轮次</th><th>价格</th><th>涨跌额</th><th>涨跌幅</th></tr></thead><tbody>${q.history.map((p,i)=>{const prev=prices[Math.max(0,i-1)],delta=p.price-prev;return `<tr><td>第 ${p.round} 轮</td><td>${money(p.price)}</td><td class="${tone(delta)}">${delta>0?"+":""}${money(delta)}</td><td class="${tone(delta)}">${percent(delta/prev)}</td></tr>`;}).reverse().join("")}</tbody></table></div>`;
+  return `${heading("行情中心", `第 ${state.round} / ${state.totalRounds} 轮 · ${esc(state.roundTitle)}`)}${summary()}
+  <div class="terminal-layout">${watchlist()}<div class="chart-column">
+    <section class="card quote-detail"><div class="card-head"><div class="stock-heading"><h2>${esc(q.name)}</h2><span class="stock-code">${esc(q.symbol)}</span><span class="sector-tag">${esc(q.sector)}</span></div><button class="text-button mobile-trade-jump" id="jump-to-trade">交易</button></div>
+      <div class="price-row"><span class="stock-price ${tone(change)}">${money(q.price)}</span><div class="price-change ${tone(change)}"><span>${q.price-q.previous>0?"+":""}${money(q.price-q.previous)}</span><span>${percent(change)}</span></div><span class="quote-currency">人民币</span></div>
+      <dl class="quote-stats"><div><dt>上一轮</dt><dd>${money(q.previous)}</dd></div><div><dt>开赛价</dt><dd>${money(prices[0])}</dd></div><div><dt>阶段最高</dt><dd>${money(Math.max(...prices))}</dd></div><div><dt>阶段最低</dt><dd>${money(Math.min(...prices))}</dd></div></dl>
+      <div class="chart-toolbar"><div class="chart-tabs"><button data-chart="chart" class="${chartMode==="chart"?"active":""}" aria-pressed="${chartMode==="chart"}">价格走势</button><button data-chart="history" class="${chartMode==="history"?"active":""}" aria-pressed="${chartMode==="history"}">历史报价</button></div><span id="chart-readout" class="meta">第 ${state.round} 轮 · ${money(q.price)} 元</span></div>
+      ${chartMode==="chart"?`<div class="chart-wrap">${chart(q)}</div>${q.history.length===1?'<p class="chart-note">首轮报价，暂无历史走势</p>':""}`:history}
+      <div class="chart-footer"><span>${esc(q.description)}</span></div></section>
+      <section class="card news-panel"><div class="panel-heading"><h2>市场资讯</h2><span class="meta">已发布 ${state.news.length} 条</span></div><div class="news-list">${state.news.map(n=>`<article class="news-item"><span class="news-round">第 ${n.round} 轮</span><div><h3>${esc(n.title)}</h3><p>${esc(n.text)}</p></div></article>`).join("")}</div></section>
+    </div><aside class="market-aside"><section class="card trade-card ${side==="sell"?"sell-order":"buy-order"}"><h2>买卖委托</h2><div class="side-tabs"><button class="side-tab ${side==="buy"?"active":""}" data-side="buy" aria-pressed="${side==="buy"}">买入</button><button class="side-tab sell ${side==="sell"?"active":""}" data-side="sell" aria-pressed="${side==="sell"}">卖出</button></div><div class="trade-name"><strong>${esc(q.name)}</strong><span class="muted">${esc(q.symbol)}</span></div><div class="order-price"><span>委托价格</span><strong>${money(q.price)}<small> 元</small></strong></div><label class="field" for="quantity">委托数量<div class="quantity-wrap"><input id="quantity" type="number" inputmode="numeric" min="1" max="1000000" step="1" value="${quantity}" autocomplete="off"><span>股</span></div></label><div class="quick-actions"><button data-fraction=".25">1/4</button><button data-fraction=".5">1/2</button><button data-fraction="1">全部</button></div><div id="order-estimate"></div><button class="button full" id="order-button">${player?`确认${side==="buy"?"买入":"卖出"}`:"参与码登录"}</button><p class="trade-hint">${state.phase==="open"?"按本轮价格即时成交":state.phase==="ended"?"比赛已结束":"当前未开放交易"}</p></section><section class="card trading-rules"><h3>交易规则</h3><p>初始资金 ${money(state.initialCash)} 元<br>手续费 0.1%，最低 0.01 元<br>整数股交易 · 不支持做空</p></section></aside></div>`;
 }
 function updateEstimate() {
   const q = stock(), amount = Number.isSafeInteger(quantity) && quantity > 0 ? q.price*quantity : 0, fee = amount ? Math.max(1,Math.round(amount/1000)) : 0;
@@ -89,27 +109,27 @@ function updateEstimate() {
     else if (side === "sell" && quantity>position().quantity) reason = "可卖数量不足";
   }
   $("#order-button").disabled = !!reason;
-  $("#order-button").textContent = reason || (player ? `确认${side==="buy"?"买入":"卖出"}` : "登录后参与交易");
+  $("#order-button").textContent = reason || (player ? `确认${side==="buy"?"买入":"卖出"}` : "参与码登录");
 }
 function portfolio() {
-  if (!player) return `${heading("我的投资组合", "每一个仓位，都是一次有依据的判断。", "YOUR PORTFOLIO")}<div class="card empty"><h2>你的组合，还在等你。</h2><p>使用主持人发放的参与码，即可领取模拟资金。</p><button class="button" data-action="join">参与比赛</button></div>`;
-  return `${heading("我的投资组合", "关注仓位，也给下一次机会留些余地。", "YOUR PORTFOLIO")}${summary()}<section class="card"><h2 class="table-title">当前持仓</h2>${player.positions.length ? `<div class="table-scroll"><table><thead><tr><th>股票</th><th>持有数量</th><th>持仓均价</th><th>最新价格</th><th>持仓市值</th><th>浮动盈亏</th><th></th></tr></thead><tbody>${player.positions.map(p => { const q=state.stocks.find(s=>s.symbol===p.symbol),value=p.quantity*q.price,gain=value-p.cost; return `<tr><td class="table-name">${esc(q.name)}<small>${esc(q.symbol)}</small></td><td>${p.quantity.toLocaleString()} 股</td><td>${money(p.cost/p.quantity)}</td><td>${money(q.price)}</td><td>${money(value)}</td><td class="${tone(gain)}">${gain>0?"+":""}${money(gain)}</td><td><button class="text-button" data-sell="${esc(q.symbol)}">交易</button></td></tr>`; }).join("")}</tbody></table></div>` : '<div class="empty">还没有持仓。去市场看看，寻找你的第一笔机会。</div>'}</section><div class="section-heading"><h2>成交记录</h2><span class="meta">仅你和主持人可见 · 最近 200 笔</span></div><section class="card">${player.trades.length ? `<div class="table-scroll"><table><thead><tr><th>时间 / 轮次</th><th>股票</th><th>方向</th><th>数量</th><th>成交价</th><th>手续费</th></tr></thead><tbody>${player.trades.map(t=>`<tr><td>${new Date(t.created).toLocaleTimeString("zh-CN",{hour12:false})}<span class="badge">R${t.round_index+1}</span></td><td>${esc(state.stocks.find(s=>s.symbol===t.symbol)?.name || t.symbol)}</td><td class="${t.side==="buy"?"up":"down"}">${t.side==="buy"?"买入":"卖出"}</td><td>${t.quantity.toLocaleString()}</td><td>${money(t.price)}</td><td>${money(t.fee)}</td></tr>`).join("")}</tbody></table></div>` : '<div class="empty">成交后，交易记录会出现在这里。</div>'}</section>`;
+  if (!player) return `${heading("资金持仓", "查看账户资产、持仓与成交记录")}<div class="card empty"><h2>请先登录交易账户</h2><p>使用主持人发放的参与码，即可领取模拟资金。</p><button class="button" data-action="join">参与比赛</button></div>`;
+  return `${heading("资金持仓", "持仓盈亏按当前已发布价格计算")}${summary()}<section class="card"><h2 class="table-title">当前持仓</h2>${player.positions.length ? `<div class="table-scroll"><table><thead><tr><th>股票</th><th>持有数量</th><th>持仓均价</th><th>最新价格</th><th>持仓市值</th><th>浮动盈亏</th><th></th></tr></thead><tbody>${player.positions.map(p => { const q=state.stocks.find(s=>s.symbol===p.symbol),value=p.quantity*q.price,gain=value-p.cost; return `<tr><td class="table-name">${esc(q.name)}<small>${esc(q.symbol)}</small></td><td>${p.quantity.toLocaleString()} 股</td><td>${money(p.cost/p.quantity)}</td><td>${money(q.price)}</td><td>${money(value)}</td><td class="${tone(gain)}">${gain>0?"+":""}${money(gain)}</td><td><button class="text-button" data-sell="${esc(q.symbol)}">交易</button></td></tr>`; }).join("")}</tbody></table></div>` : '<div class="empty">暂无持仓</div>'}</section><div class="section-heading"><h2>成交记录</h2><span class="meta">仅你和主持人可见 · 最近 200 笔</span></div><section class="card">${player.trades.length ? `<div class="table-scroll"><table><thead><tr><th>时间 / 轮次</th><th>股票</th><th>方向</th><th>数量</th><th>成交价</th><th>手续费</th></tr></thead><tbody>${player.trades.map(t=>`<tr><td>${new Date(t.created).toLocaleTimeString("zh-CN",{hour12:false})}<span class="badge">R${t.round_index+1}</span></td><td>${esc(state.stocks.find(s=>s.symbol===t.symbol)?.name || t.symbol)}</td><td class="${t.side==="buy"?"up":"down"}">${t.side==="buy"?"买入":"卖出"}</td><td>${t.quantity.toLocaleString()}</td><td>${money(t.price)}</td><td>${money(t.fee)}</td></tr>`).join("")}</tbody></table></div>` : '<div class="empty">暂无成交记录</div>'}</section>`;
 }
 function rankingTable(limit) {
   const list = state.ranking.slice(0,limit || 200);
-  return list.length ? `<div class="card table-scroll"><table><thead><tr><th>名次</th><th>参与者</th><th>总资产</th><th>累计收益率</th></tr></thead><tbody>${list.map(p=>`<tr class="${player?.id===p.id?"me-row":""}"><td><span class="rank-number ${p.rank<=3?"winner":""}">${p.rank}</span></td><td class="table-name">${esc(p.nickname)}${player?.id===p.id?'<span class="badge">我</span>':""}</td><td>¥${money(p.assets)}</td><td class="rank-return ${tone(p.returnRate)}">${percent(p.returnRate)}</td></tr>`).join("")}</tbody></table></div>` : '<div class="card empty">静候第一位投资者入场。</div>';
+  return list.length ? `<div class="card table-scroll"><table><thead><tr><th>名次</th><th>参与者</th><th>总资产</th><th>累计收益率</th></tr></thead><tbody>${list.map(p=>`<tr class="${view()!=="screen" && player?.id===p.id?"me-row":""}"><td><span class="rank-number ${p.rank<=3?"winner":""}">${p.rank}</span></td><td class="table-name">${esc(p.nickname)}${view()!=="screen" && player?.id===p.id?'<span class="badge">我</span>':""}</td><td>¥${money(p.assets)}</td><td class="rank-return ${tone(p.returnRate)}">${percent(p.returnRate)}</td></tr>`).join("")}</tbody></table></div>` : '<div class="card empty">暂无参赛账户</div>';
 }
-function ranking() { return `${heading(state.phase==="ended"?"最终成绩，正式揭晓。":"让判断，接受市场的检验。", `${state.ranking.length} 人已入场 · 按总资产排名，资产相同则并列`, "THE LEADERBOARD")}${rankingTable()}`; }
+function ranking() { return `${heading(state.phase==="ended"?"最终排名":"比赛排名", `${state.ranking.length} 人参赛 · 按总资产排序，相同资产并列`)}${rankingTable()}`; }
 function hostView() {
-  if (!host) return `<section class="card host-login"><div class="host-icon">${icon("settings")}</div><h1>主持人控制台</h1><p class="subtitle">管理参赛名额、发布行情，让现场节奏尽在掌握。</p><form id="host-login" class="form-stack"><label class="field" for="host-password">主持人密码<input id="host-password" type="password" required autocomplete="current-password" maxlength="200"></label><p class="form-error" id="host-error" role="alert"></p><button class="button full">验证并进入</button></form></section>`;
+  if (!host) return `<section class="card host-login"><div class="host-icon">${icon("settings")}</div><h1>主持人控制台</h1><p class="subtitle">管理参赛账户、行情与交易状态。</p><form id="host-login" class="form-stack"><label class="field" for="host-password">主持人密码<input id="host-password" type="password" required autocomplete="current-password" maxlength="200"></label><p class="form-error" id="host-error" role="alert"></p><button class="button full">验证并进入</button></form></section>`;
   const labels = { start:"开始比赛",pause:"暂停交易",resume:"开放交易",next:"发布下一轮",end:"结束比赛",scenario:"更新活动剧本",create_participants:"生成参与名额" };
   const s = host.scenario;
-  return `${heading("把握现场的每一个节奏。", `已入场 ${host.players.filter(p=>p.joined).length} 人 / 已生成 ${host.players.length} 个名额`, "HOST CONTROL")}<div class="host-grid"><section class="card host-card"><h2>交易与轮次</h2><p class="subtitle">先暂停交易，再发布下一轮行情。发布后需要手动开放交易。</p><div class="detail-row"><span>当前轮次</span><strong>第 ${state.round} / ${state.totalRounds} 轮 · ${esc(state.roundTitle)}</strong></div><div class="control-buttons">${state.phase==="waiting"?'<button class="button" data-control="start">开始比赛</button>':""}${state.phase==="open"?'<button class="button" data-control="pause">暂停交易</button>':""}${state.phase==="paused"?`<button class="button" data-control="resume">开放本轮交易</button><button class="button secondary" data-control="next" ${state.round>=state.totalRounds?"disabled":""}>发布下一轮</button><button class="button danger" data-control="end">结束比赛</button>`:""}</div>${state.phase==="ended"?'<div class="host-notice">比赛已封盘，资产与排名已固定。新活动请使用新的 CONTEST_ID。</div>':""}<div class="timeline">${s.rounds.map((r,i)=>`<div class="timeline-item ${i+1===state.round?"current":""}"><span>R${i+1} · ${esc(r.title)}</span><small>${i+1<state.round?"已发布":i+1===state.round?"当前轮次":"未发布"}</small></div>`).join("")}</div><div class="host-tools"><a class="button ghost small" href="#screen">打开现场大屏</a><button class="button ghost small" id="host-logout">退出主持人</button></div></section>
+  return `${heading("比赛管理", `已登录 ${host.players.filter(p=>p.joined).length} 人 / 已生成 ${host.players.length} 个名额`)}<div class="host-grid"><section class="card host-card"><h2>交易与轮次</h2><p class="subtitle">先暂停交易，再发布下一轮行情。发布后需要手动开放交易。</p><div class="detail-row"><span>当前轮次</span><strong>第 ${state.round} / ${state.totalRounds} 轮 · ${esc(state.roundTitle)}</strong></div><div class="control-buttons">${state.phase==="waiting"?'<button class="button" data-control="start">开始比赛</button>':""}${state.phase==="open"?'<button class="button" data-control="pause">暂停交易</button>':""}${state.phase==="paused"?`<button class="button" data-control="resume">开放本轮交易</button><button class="button secondary" data-control="next" ${state.round>=state.totalRounds?"disabled":""}>发布下一轮</button><button class="button danger" data-control="end">结束比赛</button>`:""}</div>${state.phase==="ended"?'<div class="host-notice">比赛已封盘，资产与排名已固定。新活动请使用新的 CONTEST_ID。</div>':""}<div class="timeline">${s.rounds.map((r,i)=>`<div class="timeline-item ${i+1===state.round?"current":""}"><span>R${i+1} · ${esc(r.title)}</span><small>${i+1<state.round?"已发布":i+1===state.round?"当前轮次":"未发布"}</small></div>`).join("")}</div><div class="host-tools"><a class="button ghost small" href="#screen">打开现场大屏</a><button class="button ghost small" id="host-logout">退出主持人</button></div></section>
     <section class="card host-card"><h2>发放参与码</h2><p class="subtitle">一人一码，可跨设备恢复账户。生成后请立即保存，服务端只保留凭证哈希。</p><form id="create-codes" class="form-stack"><label class="field" for="code-count">本批生成数量<input id="code-count" type="number" min="1" max="100" value="20" required inputmode="numeric"></label><button class="button secondary" ${state.phase==="ended"?"disabled":""}>生成参与码</button></form>${newCodes.length?`<div class="code-result">${newCodes.map((c,i)=>`<code>${i+1}. ${esc(c.code.match(/.{1,4}/g).join("-"))}</code>`).join("")}</div><button class="text-button" id="download-codes">下载本批参与码 CSV</button>`:""}<div class="section-heading"><h2>导出活动数据</h2></div><div class="host-tools"><a class="button ghost small" href="/api/admin/export">导出排行榜</a><a class="button ghost small" href="/api/admin/export?kind=trades">导出成交记录</a></div><div class="section-heading"><h2>最近操作</h2></div><ul class="audit-list">${host.audit.slice(0,6).map(a=>`<li><span>${esc(labels[a.action] || a.action)}</span><time>${new Date(a.created).toLocaleTimeString("zh-CN",{hour12:false})}</time></li>`).join("") || "尚无操作记录"}</ul></section>
     <section class="card host-card wide"><h2>活动剧本</h2><p class="subtitle">开赛前可编辑股票、每轮新闻和价格。价格单位为分，例如 2400 表示 ¥24.00。未来行情仅主持人可见。</p><div class="host-tools"><button class="button ghost small" id="download-scenario">下载当前剧本</button><label class="button ghost small" for="import-scenario">导入 JSON 剧本<input id="import-scenario" type="file" accept="application/json,.json" hidden ${state.phase!=="waiting"?"disabled":""}></label></div><form id="scenario-form" class="form-stack"><label class="field" for="scenario-editor">剧本内容<textarea id="scenario-editor" class="scenario-editor" spellcheck="false" ${state.phase!=="waiting"?"readonly":""}>${esc(draftDirty?draftScenario:JSON.stringify(s,null,2))}</textarea></label><p class="form-error" id="scenario-error" role="alert"></p><button class="button" ${state.phase!=="waiting"?"disabled":""}>保存活动剧本</button></form></section></div>`;
 }
 function screen() {
-  return `<div class="screen-header"><div><div class="eyebrow">OPENING BELL · LIVE</div><h1>${esc(state.name)}</h1></div><div class="screen-round">ROUND ${state.round} / ${state.totalRounds}<br>${phaseLabel()}</div></div><div class="screen-ticker">${state.stocks.map(s=>`<div class="ticker-card">${esc(s.name)}<strong>${money(s.price)}</strong><span class="change ${tone(s.price-s.previous)}">${percent((s.price-s.previous)/s.previous)}</span></div>`).join("")}</div><p class="screen-news">${esc(state.news[0].text)}</p>${rankingTable(10)}<div class="section-heading"><span class="screen-exit">${state.ranking.length} 人参赛 · ${state.phase==="ended"?"最终排名":"实时排名"}</span><a href="#admin" class="screen-exit">返回控制台</a></div>`;
+  return `<div class="screen-header"><div><div class="screen-label">模拟交易比赛</div><h1>${esc(state.name)}</h1></div><div class="screen-round">第 ${state.round} / ${state.totalRounds} 轮<br>${phaseLabel()}</div></div><div class="screen-ticker">${state.stocks.map(s=>`<div class="ticker-card">${esc(s.name)}<strong>${money(s.price)}</strong><span class="change ${tone(s.price-s.previous)}">${percent((s.price-s.previous)/s.previous)}</span></div>`).join("")}</div><p class="screen-news">${esc(state.news[0].text)}</p>${rankingTable(10)}<div class="section-heading"><span class="screen-exit">${state.ranking.length} 人参赛 · ${state.phase==="ended"?"最终排名":"实时排名"}</span><a href="#admin" class="screen-exit">返回控制台</a></div>`;
 }
 function render(force = false) {
   if (!state) return;
@@ -122,7 +142,7 @@ function render(force = false) {
   document.body.classList.toggle("screen-mode",currentView==="screen");
   document.querySelectorAll("[data-nav]").forEach(el=>{el.classList.toggle("active",el.dataset.nav===currentView);if(el.dataset.nav===currentView)el.setAttribute("aria-current","page");else el.removeAttribute("aria-current");});
   $("#contest-name").textContent = state.name;
-  $("#account-button").textContent = player ? player.nickname : "参与比赛";
+  $("#account-button").textContent = player ? player.nickname : "参与码登录";
   main.innerHTML = ({market:renderMarket,portfolio,ranking,admin:hostView,screen})[currentView]();
   if (changed) { main.classList.remove("fade-in"); void main.offsetWidth; main.classList.add("fade-in"); }
   if (currentView==="market") updateEstimate();
@@ -167,12 +187,12 @@ function dialogHead(title){return `<div class="dialog-heading"><h2>${title}</h2>
 function joinDialog() {
   if(uncertainOrder){orderDialog();return;}
   if(player){
-    openDialog(`${dialogHead("我的参赛账户")}<p class="dialog-description">${esc(player.nickname)}，你的资金与持仓已保存在云端。换设备时可使用原参与码登录。</p><button class="button ghost full" id="player-logout">退出当前账户</button>`);
+    openDialog(`${dialogHead("我的参赛账户")}<p class="dialog-description">账户：${esc(player.nickname)}。可在其他设备上使用同一参与码登录。</p><button class="button ghost full" id="player-logout">退出当前账户</button>`);
     $("#player-logout").onclick=async()=>{try{await api("logout",{});dialog.close();await refresh(true);toast("已退出账户");}catch(e){toast(e.message);}};
     return;
   }
-  openDialog(`${dialogHead("入场，开启你的判断。")}<p class="dialog-description">输入主持人发放的参与码，即可领取 ¥${money(state.initialCash)} 模拟资金。</p><form id="join-form" class="form-stack"><label class="field" for="entry-code">参与码<input id="entry-code" placeholder="XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" required></label><label class="field" for="nickname">你的昵称<input id="nickname" placeholder="为排行榜取一个名字（可选）" maxlength="20" autocomplete="nickname"></label><p class="form-error" id="join-error" role="alert"></p><button class="button full">进入交易大厅</button></form>`);
-  $("#join-form").onsubmit=async e=>{e.preventDefault();const button=e.target.querySelector("button");button.disabled=true;try{await api("join",{code:$("#entry-code").value,nickname:$("#nickname").value});dialog.close();await refresh(true);toast("入场成功，祝你交易顺利。");}catch(err){$("#join-error").textContent=err.message;}finally{button.disabled=false;}};
+  openDialog(`${dialogHead("登录交易账户")}<p class="dialog-description">使用主办方发放的参与码登录。初始资金为 ¥${money(state.initialCash)} 模拟资金。</p><form id="join-form" class="form-stack"><label class="field" for="entry-code">参与码<input id="entry-code" placeholder="XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" required></label><label class="field" for="nickname">你的昵称<input id="nickname" placeholder="为排行榜取一个名字（可选）" maxlength="20" autocomplete="nickname"></label><p class="form-error" id="join-error" role="alert"></p><button class="button full">登录</button></form>`);
+  $("#join-form").onsubmit=async e=>{e.preventDefault();const button=e.target.querySelector("button");button.disabled=true;try{await api("join",{code:$("#entry-code").value,nickname:$("#nickname").value});dialog.close();await refresh(true);toast("登录成功");}catch(err){$("#join-error").textContent=err.message;}finally{button.disabled=false;}};
 }
 $("#account-button").onclick=joinDialog;
 function orderDialog() {
@@ -182,7 +202,7 @@ function orderDialog() {
     const q=stock(); pendingOrder={symbol:q.symbol,side,quantity,version:state.version,requestId:crypto.randomUUID(),price:q.price,name:q.name};
   }
   const o=pendingOrder,amount=o.quantity*o.price,fee=Math.max(1,Math.round(amount/1000));
-  openDialog(`${dialogHead("确认交易")}<p class="dialog-description">请确认股票、数量与成交金额。</p><div class="detail-row"><span>交易股票</span><strong>${esc(o.name)}</strong></div><div class="detail-row"><span>交易方向</span><span>${o.side==="buy"?"买入":"卖出"}</span></div><div class="detail-row"><span>数量 / 单价</span><span>${o.quantity.toLocaleString()} 股 / ¥${money(o.price)}</span></div><div class="detail-row"><span>手续费</span><span>¥${money(fee)}</span></div><div class="detail-row total"><span>${o.side==="buy"?"合计支出":"合计到账"}</span><strong>¥${money(o.side==="buy"?amount+fee:amount-fee)}</strong></div><p class="form-error" id="trade-error" role="alert">${uncertainOrder?"网络中断，成交状态待确认。请用下方按钮安全查询并重试同一笔订单。":""}</p><div class="modal-actions"><button class="button ghost" id="cancel-order" ${uncertainOrder?"disabled":""}>再想想</button><button class="button" id="submit-order">${uncertainOrder?"查询并重试":"确认成交"}</button></div>`);
+  openDialog(`${dialogHead("确认交易")}<p class="dialog-description">请确认股票、数量与成交金额。</p><div class="detail-row"><span>交易股票</span><strong>${esc(o.name)}</strong></div><div class="detail-row"><span>交易方向</span><span>${o.side==="buy"?"买入":"卖出"}</span></div><div class="detail-row"><span>数量 / 单价</span><span>${o.quantity.toLocaleString()} 股 / ¥${money(o.price)}</span></div><div class="detail-row"><span>手续费</span><span>¥${money(fee)}</span></div><div class="detail-row total"><span>${o.side==="buy"?"合计支出":"合计到账"}</span><strong>¥${money(o.side==="buy"?amount+fee:amount-fee)}</strong></div><p class="form-error" id="trade-error" role="alert">${uncertainOrder?"网络中断，成交状态待确认。请用下方按钮安全查询并重试同一笔订单。":""}</p><div class="modal-actions"><button class="button ghost" id="cancel-order" ${uncertainOrder?"disabled":""}>取消</button><button class="button" id="submit-order">${uncertainOrder?"查询并重试":"确认成交"}</button></div>`);
   $("#cancel-order").onclick=closeDialog;
   $("#submit-order").onclick=async()=>{
     if(orderInFlight)return;orderInFlight=true;$("#submit-order").disabled=true;$("#cancel-order").disabled=true;$("#close-dialog").disabled=true;
@@ -200,13 +220,20 @@ function orderDialog() {
 function download(filename,text,type="application/json") {const blob=new Blob([text],{type}),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function bindView() {
   $("#jump-to-trade")?.addEventListener("click",()=>{$(".trade-card").scrollIntoView({behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth",block:"center"});});
-  main.querySelectorAll("[data-stock]").forEach(el=>el.onclick=()=>{selected=el.dataset.stock;quantity=100;render(true);});
+  bindQuoteRows();
+  $("#quote-search")?.addEventListener("input",e=>{quoteSearch=e.target.value;$("#quote-rows").innerHTML=quoteRows();bindQuoteRows();});
+  main.querySelectorAll("[data-sort]").forEach(el=>el.onclick=()=>{const key=el.dataset.sort;quoteDirection=quoteSort===key?-quoteDirection:-1;quoteSort=key;render(true);});
+  main.querySelectorAll("[data-chart]").forEach(el=>el.onclick=()=>{chartMode=el.dataset.chart;render(true);});
+  main.querySelectorAll("[data-point]").forEach(el=>{
+    const show=()=>{const point=stock().history[Number(el.dataset.point)];$("#chart-readout").textContent=`第 ${point.round} 轮 · ${money(point.price)} 元`;};
+    const clear=()=>{$("#chart-readout").textContent=`第 ${state.round} 轮 · ${money(stock().price)} 元`;};
+    el.addEventListener("pointerenter",show);el.addEventListener("focus",show);el.addEventListener("pointerleave",clear);el.addEventListener("blur",clear);
+  });
   main.querySelectorAll("[data-side]").forEach(el=>el.onclick=()=>{side=el.dataset.side;render(true);});
   $("#quantity")?.addEventListener("input",e=>{quantity=Number(e.target.value);updateEstimate();});
   main.querySelectorAll("[data-fraction]").forEach(el=>el.onclick=()=>{
     if(!player){joinDialog();return;}
-    const q=stock();let max=side==="buy"?Math.floor(player.cash/q.price):position().quantity;
-    while(side==="buy" && max>0 && q.price*max+Math.max(1,Math.round(q.price*max/1000))>player.cash)max--;
+    const q=stock(),max=side==="buy"?maxBuyQuantity(q.price,player.cash):Math.min(1000000,position().quantity);
     quantity=Math.min(1000000,Math.floor(max*Number(el.dataset.fraction)));render(true);
   });
   $("#order-button")?.addEventListener("click",orderDialog);
@@ -222,6 +249,7 @@ function bindView() {
   $("#import-scenario")?.addEventListener("change",async e=>{const file=e.target.files[0];if(!file)return;if(file.size>60000){toast("剧本文件请保持在 60 KB 以内。");return;}try{draftScenario=JSON.stringify(JSON.parse(await file.text()),null,2);draftDirty=true;$("#scenario-editor").value=draftScenario;}catch{toast("无法读取 JSON 文件。");}});
   $("#scenario-form")?.addEventListener("submit",async e=>{e.preventDefault();const button=e.target.querySelector("button");button.disabled=true;try{let parsed;try{parsed=JSON.parse($("#scenario-editor").value);}catch{throw new Error("JSON 格式不正确，请检查括号、引号与逗号。");}await api("admin/scenario",{scenario:parsed,version:host.version});draftDirty=false;await refresh(true);toast("活动剧本已保存。");}catch(err){$("#scenario-error").textContent=err.message;}finally{button.disabled=false;}});
 }
+function bindQuoteRows(){main.querySelectorAll("[data-stock]").forEach(el=>el.onclick=()=>{selected=el.dataset.stock;quantity=100;render(true);});}
 function controlDialog(action) {
   const messages={start:["开始比赛？","所有已登录参与者将可以按第一轮价格交易。"],pause:["暂停交易？","暂停后所有参与者都无法成交，直到你重新开放。"],resume:["开放本轮交易？",`将按第 ${state.round} 轮价格接受买卖委托。`],next:["发布下一轮行情？","新价格和新闻将向所有参与者发布。发布后仍保持暂停，请择时开放交易。"],end:["结束本次比赛？","本操作不可撤销。所有持仓将按当前价格计入最终资产，交易永久关闭。"]};
   const [title,text]=messages[action],version=state.version;
