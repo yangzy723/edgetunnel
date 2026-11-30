@@ -43,6 +43,14 @@ with server() as base, sync_playwright() as p:
     admin.call("admin/control", {"action":"start","version":s["version"]})
     expect(page.locator("#order-button")).to_be_enabled(timeout=12000)
     page.locator("#quantity").fill("100")
+    page.locator("#quantity").focus()
+    current=admin.call("state")
+    paused=admin.call("admin/control",{"action":"pause","version":current["version"]})
+    expect(page.locator("#order-button")).to_be_disabled(timeout=12000)
+    expect(page.locator("#quantity")).to_have_value("100")
+    expect(page.locator("#quantity")).to_be_focused()
+    admin.call("admin/control",{"action":"resume","version":paused["version"]})
+    expect(page.locator("#order-button")).to_be_enabled(timeout=12000)
     page.locator("#order-button").click()
     # Simulate a lost response AFTER the server has committed the fill.
     intercepted = []
@@ -77,7 +85,7 @@ with server() as base, sync_playwright() as p:
     second.goto(base + "/#portfolio")
     second.get_by_role("heading", name="请先登录交易账户").wait_for()
     # Host can enter, pause, advance, and reopen without refreshing participants.
-    page.locator(".mobile-nav [data-nav='admin']").click()
+    page.goto(base + "/#admin")
     page.locator("#host-password").fill(PASSWORD)
     page.get_by_role("button",name="验证并进入").click()
     page.get_by_role("heading",name="交易与轮次").wait_for()

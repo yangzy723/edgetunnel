@@ -1,4 +1,5 @@
 import { defaultScenario, validateScenario } from "./scenario.js";
+import { nextStage, controlTransition, publicTiming } from "./timeline.js";
 
 const INITIAL_CASH = 10000000; // ¥100,000, in cents
 const SESSION_AGE = 86400 * 2;
@@ -41,6 +42,7 @@ async function body(request) {
 const initialized = new WeakMap();
 const schema = [
   `CREATE TABLE IF NOT EXISTS stock_settings (id INTEGER PRIMARY KEY CHECK(id=1), scenario TEXT NOT NULL, phase TEXT NOT NULL, round_index INTEGER NOT NULL, version INTEGER NOT NULL, revision INTEGER NOT NULL, operation_id TEXT)`,
+  `CREATE TABLE IF NOT EXISTS stock_clock (id INTEGER PRIMARY KEY CHECK(id=1), deadline INTEGER, remaining INTEGER, resume_phase TEXT)`,
   `CREATE TABLE IF NOT EXISTS stock_players (id TEXT PRIMARY KEY, nickname TEXT NOT NULL, code_hash TEXT UNIQUE NOT NULL, cash INTEGER NOT NULL CHECK(cash>=0), joined INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS stock_sessions (hash TEXT PRIMARY KEY, role TEXT NOT NULL, player_id TEXT, expires INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS stock_positions (player_id TEXT NOT NULL, symbol TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>=0), cost INTEGER NOT NULL CHECK(cost>=0), PRIMARY KEY(player_id,symbol))`,
@@ -54,7 +56,8 @@ async function database(binding) {
   if (!initialized.has(binding)) {
     const ready=binding.batch([
       ...schema.map(sql=>binding.prepare(sql)),
-      binding.prepare("INSERT OR IGNORE INTO stock_settings VALUES(1,?,'waiting',0,1,1,NULL)").bind(JSON.stringify(defaultScenario))
+      binding.prepare("INSERT OR IGNORE INTO stock_settings VALUES(1,?,'waiting',0,1,1,NULL)").bind(JSON.stringify(defaultScenario)),
+      binding.prepare("INSERT OR IGNORE INTO stock_clock(id) VALUES(1)")
     ]);
     initialized.set(binding,ready);
     ready.catch(()=>initialized.delete(binding));
@@ -73,19 +76,39 @@ function ranking(s,players,positions) {
   let rank=0,previous=null;
   return sorted.map((p,i)=>{if(p.assets!==previous)rank=i+1;previous=p.assets;return {...p,rank};});
 }
-const settingsRow = row=>({...row,scenario:JSON.parse(row.scenario)});
+const settingsRow = row=>({...row,scenario:validateScenario(JSON.parse(row.scenario))});
+const settingsSQL = "SELECT s.*,c.deadline,c.remaining,c.resume_phase FROM stock_settings s JOIN stock_clock c ON c.id=s.id WHERE s.id=1";
 const fillFields = "id,symbol,side,quantity,price,fee,round_index,created";
 class StockService {
   constructor(db,env){this.db=db;this.env=env;}
   stmt(sql,...args){return this.db.prepare(sql).bind(...args);}
   async rows(sql,...args){return (await this.stmt(sql,...args).all()).results;}
   one(sql,...args){return this.stmt(sql,...args).first();}
-  async settings(){return settingsRow(await this.one("SELECT * FROM stock_settings WHERE id=1"));}
+  async settings(){return settingsRow(await this.one(settingsSQL));}
+  async transition(s, plan, action) {
+    const op = crypto.randomUUID();
+    const result = await this.db.batch([
+      this.stmt("UPDATE stock_settings SET phase=?,round_index=?,version=version+1,revision=revision+1,operation_id=? WHERE id=1 AND version=?", plan.phase,plan.round_index,op,s.version),
+      this.stmt("UPDATE stock_clock SET deadline=?,remaining=?,resume_phase=? WHERE id=1 AND EXISTS(SELECT 1 FROM stock_settings WHERE operation_id=?)",plan.deadline,plan.remaining,plan.resume_phase,op),
+      this.audit(action,{round:plan.round_index+1,phase:plan.phase},op)
+    ]);
+    return !!result[0].meta.changes;
+  }
+  async syncClock() {
+    // A long offline interval can cross every stage. Bound catch-up by the maximum
+    // scenario length; simultaneous requests arbitrate each transition using CAS.
+    for(let i=0;i<42;i++) {
+      const s=await this.settings(),now=Date.now();
+      if(s.scenario.mode!=="auto" || !["open","briefing"].includes(s.phase) || s.deadline==null || s.deadline>now)return;
+      await this.transition(s,nextStage(s,s.deadline),"auto_stage");
+    }
+    fail("活动正在同步，请稍后重试。",503);
+  }
   audit(action,detail,operation){return this.stmt("INSERT INTO stock_audit(action,detail,created) SELECT ?,?,? FROM stock_settings WHERE id=1 AND operation_id=?",action,JSON.stringify(detail),Date.now(),operation);}
   async publicState(){
-    const data=await this.db.batch([this.stmt("SELECT * FROM stock_settings WHERE id=1"),this.stmt("SELECT id,nickname,cash FROM stock_players WHERE joined=1"),this.stmt("SELECT * FROM stock_positions WHERE quantity>0")]);
+    const data=await this.db.batch([this.stmt(settingsSQL),this.stmt("SELECT id,nickname,cash FROM stock_players WHERE joined=1"),this.stmt("SELECT * FROM stock_positions WHERE quantity>0")]);
     const s=settingsRow(data[0].results[0]);
-    return {name:s.scenario.name,phase:s.phase,round:s.round_index+1,totalRounds:s.scenario.rounds.length,version:s.version,revision:s.revision,initialCash:INITIAL_CASH,feeRate:.001,roundTitle:s.scenario.rounds[s.round_index].title,news:s.scenario.rounds.slice(0,s.round_index+1).map((r,i)=>({round:i+1,title:r.title,text:r.news})).reverse(),stocks:quotes(s),ranking:ranking(s,data[1].results,data[2].results)};
+    return {name:s.scenario.name,timing:publicTiming(s),phase:s.phase,round:s.round_index+1,totalRounds:s.scenario.rounds.length,version:s.version,revision:s.revision,initialCash:INITIAL_CASH,feeRate:.001,roundTitle:s.scenario.rounds[s.round_index].title,news:s.scenario.rounds.slice(0,s.round_index+1).map((r,i)=>({round:i+1,title:r.title,text:r.news})).reverse(),stocks:quotes(s),ranking:ranking(s,data[1].results,data[2].results)};
   }
   async personal(id){
     const data=await this.db.batch([this.stmt("SELECT id,nickname,cash FROM stock_players WHERE id=?",id),this.stmt("SELECT symbol,quantity,cost FROM stock_positions WHERE player_id=? AND quantity>0",id),this.stmt(`SELECT ${fillFields} FROM stock_trades WHERE player_id=? ORDER BY id DESC LIMIT 200`,id)]);
@@ -111,6 +134,7 @@ class StockService {
     const amount=quote.price*d.quantity,fee=Math.max(1,Math.round(amount/1000)),execution=crypto.randomUUID(),now=Date.now();
     const claim=this.stmt(`INSERT INTO stock_trades(player_id,request_id,fingerprint,symbol,side,quantity,price,fee,round_index,created,execution_token)
       SELECT ?,?,?,?,?,?,?,?,?,?,? FROM stock_settings WHERE id=1 AND phase='open' AND version=?
+      AND NOT EXISTS(SELECT 1 FROM stock_clock WHERE id=1 AND deadline<=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER))
       AND EXISTS(SELECT 1 FROM stock_players WHERE id=? AND cash>=?)
       AND (?='buy' OR EXISTS(SELECT 1 FROM stock_positions WHERE player_id=? AND symbol=? AND quantity>=?))
       ON CONFLICT(player_id,request_id) DO NOTHING`,session.player_id,d.requestId,fingerprint,d.symbol,d.side,d.quantity,quote.price,fee,s.round_index,now,execution,d.version,session.player_id,d.side==="buy"?amount+fee:0,d.side,session.player_id,d.symbol,d.quantity);
@@ -129,6 +153,7 @@ class StockService {
     ]);
     const stored=result.at(-1).results[0];
     if(!stored){
+      await this.syncClock();
       const current=await this.settings();
       if(current.phase!=="open")fail("当前不在交易时间，请等待主持人开放。",409);
       if(current.version!==d.version)fail("行情已经更新，请查看最新价格后重新下单。",409);
@@ -183,7 +208,7 @@ class StockService {
     if(path.startsWith("/api/admin/")){
       await this.auth(request,"admin");
       if(method==="GET"&&path==="/api/admin/state"){
-        const data=await this.db.batch([this.stmt("SELECT * FROM stock_settings WHERE id=1"),this.stmt("SELECT id,nickname,joined FROM stock_players"),this.stmt("SELECT * FROM stock_audit ORDER BY id DESC LIMIT 30")]);
+        const data=await this.db.batch([this.stmt(settingsSQL),this.stmt("SELECT id,nickname,joined FROM stock_players"),this.stmt("SELECT * FROM stock_audit ORDER BY id DESC LIMIT 30")]);
         return json({...settingsRow(data[0].results[0]),players:data[1].results,audit:data[2].results});
       }
       if(method==="POST"&&path==="/api/admin/participants"){
@@ -199,15 +224,9 @@ class StockService {
       }
       if(method==="POST"&&path==="/api/admin/control"){
         const d=await body(request),s=await this.settings();if(d.version!==s.version)fail("活动状态已变化，请刷新后操作。",409);
-        let phase=s.phase,round=s.round_index;
-        if(d.action==="start"&&phase==="waiting")phase="open";
-        else if(d.action==="pause"&&phase==="open")phase="paused";
-        else if(d.action==="resume"&&phase==="paused")phase="open";
-        else if(d.action==="next"&&phase==="paused"&&round<s.scenario.rounds.length-1)round++;
-        else if(d.action==="end"&&phase==="paused")phase="ended";
-        else fail("当前状态不支持此操作。请先暂停交易，再切换行情或结束比赛。",409);
-        const op=crypto.randomUUID(),result=await this.db.batch([this.stmt("UPDATE stock_settings SET phase=?,round_index=?,version=version+1,revision=revision+1,operation_id=? WHERE id=1 AND version=?",phase,round,op,d.version),this.audit(d.action,{round:round+1},op)]);
-        if(!result[0].meta.changes)fail("活动状态已变化，请刷新后操作。",409);
+        let plan;
+        try { plan=controlTransition(s,d.action,Date.now()); } catch(e) { fail(e.message,409); }
+        if(!await this.transition(s,plan,d.action))fail("活动状态已变化，请刷新后操作。",409);
         return json(await this.publicState());
       }
       if(method==="POST"&&path==="/api/admin/scenario"){
@@ -233,7 +252,9 @@ export async function stockAPI(request,env){
     const url=new URL(request.url),origin=request.headers.get("Origin");
     if((origin&&origin!==url.origin)||request.headers.get("Sec-Fetch-Site")==="cross-site")fail("不允许跨站请求。",403);
     if(!["GET","POST"].includes(request.method))fail("请求方法不支持。",405);
-    return await new StockService(await database(env.STOCK_DB),env).route(request);
+    const service=new StockService(await database(env.STOCK_DB),env);
+    await service.syncClock();
+    return await service.route(request);
   }catch(e){
     if(!(e instanceof HttpError))console.error("Stock request failed",e);
     return json({error:e instanceof HttpError?e.message:"股票服务暂时不可用，请检查 STOCK_DB 绑定后重试。"},e.status||503);
