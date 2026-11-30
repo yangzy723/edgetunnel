@@ -56,14 +56,14 @@ const StockUI = (() => {
   function update(root, html, {enter=false,panel=null}={}) {
     const template=document.createElement('template');template.innerHTML=html;
     const snapshots=new Map();
-    if(!reduced())root.querySelectorAll('[data-motion-key]').forEach(el=>{
-      snapshots.set(el.getAttribute('data-motion-key'),{el,rect:el.getBoundingClientRect(),text:el.textContent});
+    if(!enter && !reduced() && document.visibilityState==='visible')root.querySelectorAll('[data-motion-key]').forEach(el=>{
+      snapshots.set(el.getAttribute('data-motion-key'),{el,rect:el.matches('tr,.quote-row')?el.getBoundingClientRect():null,text:el.textContent});
     });
     children(root,template.content);
     if(enter)animate(panel?root.querySelector(panel):root,[{opacity:0,transform:'translateY(7px)'},{opacity:1,transform:'translateY(0)'}],260);
-    else for(const [id,old] of snapshots){
-      const el=root.querySelector(`[data-motion-key="${CSS.escape(id)}"]`);
-      if(!el || el!==old.el)continue;
+    else for(const old of snapshots.values()){
+      const el=old.el;
+      if(!root.contains(el))continue;
       if(el.matches('tr,.quote-row')){
         const rect=el.getBoundingClientRect(),dy=old.rect.top-rect.top;
         if(Math.abs(dy)>1 && Math.abs(dy)<600)animate(el,[{transform:`translateY(${dy}px)`},{transform:'translateY(0)'}],320);
