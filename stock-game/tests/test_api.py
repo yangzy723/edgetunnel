@@ -11,7 +11,7 @@ def order(state, quantity=10, **changes):
 with server() as base:
     public, host, a, b = [Client(base) for _ in range(4)]
     state = public.call("state")
-    assert state["phase"] == "waiting" and len(state["stocks"]) == 10
+    assert state["phase"] == "waiting" and len(state["stocks"]) == 12
     assert "scenario" not in state and len(state["news"]) == 1
     assert len(state["stocks"][0]["history"]) == 1
     assert public.call("me") is None

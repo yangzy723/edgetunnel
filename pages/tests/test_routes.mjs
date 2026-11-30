@@ -178,6 +178,7 @@ test('stock page, assets and D1 routes join both builds without changing host ro
     assert.match((await unavailable.json()).error,/STOCK_DB/);
     for (const asset of ['app.js','motion.js','styles.css','icon.svg']) {
       const source = await readFile(join(out,'stock',asset),'utf8');
+      assert.doesNotMatch(source,/红仁勋|承认婚内不忠|nvidianews\.nvidia/,'Future scenario content and research must stay in worker modules');
       const request = new Request('https://example.test/stock/'+asset);
       const response = await worker.fetch(request,{ASSETS:{fetch:async received=>{assert.equal(received,request);return new Response(source);}}},{});
       assert.equal(await response.text(),source);

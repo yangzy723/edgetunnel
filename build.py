@@ -65,6 +65,7 @@ def build(mode='combined', output=None):
         'draw-model.js': draw / 'model.js',
         'stock-api.js': ROOT / 'stock-game' / 'src' / 'api.js',
         'stock-scenario.js': ROOT / 'stock-game' / 'src' / 'scenario.js',
+        'stock-demo-scenario.js': ROOT / 'stock-game' / 'src' / 'demo-scenario.js',
         'stock-timeline.js': ROOT / 'stock-game' / 'src' / 'timeline.js',
     }
     if mode == 'combined':
@@ -72,6 +73,7 @@ def build(mode='combined', output=None):
     content = {name: source.read_bytes() for name, source in worker_files.items()}
     content['draw-api.js'] = content['draw-api.js'].replace(b"'./model.js'", b"'./draw-model.js'")
     content['stock-api.js'] = content['stock-api.js'].replace(b'"./scenario.js"', b'"./stock-scenario.js"').replace(b'"./timeline.js"', b'"./stock-timeline.js"')
+    content['stock-scenario.js'] = content['stock-scenario.js'].replace(b'"./demo-scenario.js"', b'"./stock-demo-scenario.js"')
     stock_html = (ROOT / 'stock-game' / 'public' / 'index.html').read_text(encoding='utf-8')
     photo_output = target / 'draw' / 'images'
     stock_output = target / 'stock'

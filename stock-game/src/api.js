@@ -112,7 +112,7 @@ class StockService {
   async publicState(){
     const data=await this.db.batch([this.stmt(settingsSQL),this.stmt("SELECT id,nickname,cash FROM stock_players WHERE joined=1"),this.stmt("SELECT * FROM stock_positions WHERE quantity>0")]);
     const s=settingsRow(data[0].results[0]);
-    return {name:s.scenario.name,timing:publicTiming(s),quoteRound:quoteRound(s)+1,phase:s.phase,round:s.round_index+1,totalRounds:s.scenario.rounds.length,version:s.version,revision:s.revision,initialCash:INITIAL_CASH,feeRate:.001,roundTitle:s.scenario.rounds[s.round_index].title,news:s.scenario.rounds.slice(0,s.round_index+1).map((r,i)=>({round:i+1,title:r.title,text:r.news})).reverse(),stocks:quotes(s),ranking:ranking(s,data[1].results,data[2].results)};
+    return {name:s.scenario.name,notice:s.scenario.notice,timing:publicTiming(s),quoteRound:quoteRound(s)+1,phase:s.phase,round:s.round_index+1,totalRounds:s.scenario.rounds.length,version:s.version,revision:s.revision,initialCash:INITIAL_CASH,feeRate:.001,roundTitle:s.scenario.rounds[s.round_index].title,news:s.scenario.rounds.slice(0,s.round_index+1).map((r,i)=>({round:i+1,title:r.title,text:r.news,bulletins:r.bulletins})).reverse(),stocks:quotes(s),ranking:ranking(s,data[1].results,data[2].results)};
   }
   async personal(id){
     const data=await this.db.batch([this.stmt("SELECT id,nickname,cash FROM stock_players WHERE id=?",id),this.stmt("SELECT symbol,quantity,cost FROM stock_positions WHERE player_id=? AND quantity>0",id),this.stmt(`SELECT ${fillFields} FROM stock_trades WHERE player_id=? ORDER BY id DESC LIMIT 200`,id)]);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { defaultScenario, validateScenario, realizePrices } from '../src/scenario.js';
 import { nextStage, controlTransition, publicTiming, quoteRound } from '../src/timeline.js';
-const scenario=()=>({...validateScenario(structuredClone(defaultScenario)),mode:"auto"});
+const scenario=()=>{const s=validateScenario(structuredClone(defaultScenario));s.mode="auto";s.uncertaintyBps=300;for(const r of s.rounds)r.briefingSeconds=15;return s;};
 const state=changes=>({scenario:scenario(),phase:'waiting',round_index:0,deadline:null,remaining:null,resume_phase:null,...changes});
 const apply=(s,action,now)=>({...s,...controlTransition(s,action,now)});
 
