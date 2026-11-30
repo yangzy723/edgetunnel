@@ -46,6 +46,9 @@ with server() as base:
     s=public.call('state')
     assert s['round']==2 and s['news'][0]['title']=='UNPUBLISHED-NEWS'
     assert 'PRIVATE-TEACHING-NOTE' not in json.dumps(s)
+    if s['phase']=='briefing':
+        assert s['quoteRound']==1 and s['stocks'][0]['price']==before['stocks'][0]['price']
+        assert len(s['stocks'][0]['history'])==1
     player.call('trade',{**payload,'requestId':str(uuid.uuid4())},status=409)
     assert player.call('trade',payload)['trade']['id']==fill['trade']['id']
     if s['phase']=='briefing':
@@ -61,3 +64,37 @@ with server() as base:
     player.call('trade',{**payload,'version':ended['version'],'requestId':str(uuid.uuid4())},status=409)
     assert len(player.call('me')['trades'])==1
     print('PASS: legacy/manual import; server deadlines; frozen pause; no host heartbeat; concurrent once-only advancement; atomic news/quotes; private notes; stale/briefing order rejection; replay; automatic close')
+
+with server() as base:
+    host,public,player=Client(base),Client(base),Client(base)
+    host.call('admin/login',{'password':PASSWORD})
+    s=host.call('admin/state');scenario=s['scenario']
+    scenario['mode']='auto';scenario['rounds']=scenario['rounds'][:2]
+    for r in scenario['rounds']:r.update(durationSeconds=15,briefingSeconds=3,newsTiming='before')
+    host.call('admin/scenario',{'scenario':scenario,'version':s['version']})
+    code=host.call('admin/participants',{'count':1})['codes'][0]['code']
+    player.call('join',{'code':code})
+    version=public.call('state')['version']
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        starts=list(pool.map(lambda _:host.call('admin/control',{'action':'start','version':version},status=(200,409)),range(2)))
+    assert sum('phase' in result for result in starts)==1
+    realized=host.call('admin/state')['realizedPrices']
+    s=public.call('state')
+    s=host.call('admin/control',{'action':'hold','version':s['version']})
+    assert s['phase']=='open' and s['timing']['held'] and s['timing']['deadline'] is None
+    payload={'symbol':s['stocks'][0]['symbol'],'side':'buy','quantity':1,'version':s['version'],'requestId':str(uuid.uuid4())}
+    player.call('trade',payload)
+    s=host.call('admin/control',{'action':'next','version':s['version']})
+    assert s['phase']=='briefing' and s['quoteRound']==1
+    host.call('admin/control',{'action':'end','version':s['version']},status=409)
+    assert 'realizedPrices' not in json.dumps(s)
+    player.call('trade',{**payload,'requestId':str(uuid.uuid4()),'version':s['version']},status=409)
+    wait_deadline(s)
+    s=public.call('state')
+    assert s['phase']=='open' and s['timing']['held'] and s['timing']['deadline'] is None
+    assert s['quoteRound']==2 and s['stocks'][0]['price']==realized[1][0]
+    assert host.call('admin/state')['realizedPrices']==realized
+    for _ in range(3):assert public.call('state')['stocks'][0]['price']==realized[1][0]
+    s=host.call('admin/control',{'action':'continue','version':s['version']})
+    assert s['timing']['deadline'] is not None and not s['timing']['held']
+    print('PASS: concurrent start freezes one shared realization; held schedule keeps trading open; direct next round; news-before-price without stale-price fills; stable prices across refreshes; resume automatic timing')

@@ -26,8 +26,8 @@ with server() as base, sync_playwright() as p:
     # Switching events or receiving background state must retain the edited draft.
     page.locator('[data-event="0"]').click();page.locator('[data-event="1"]').click()
     expect(page.locator('[data-round="title"]')).to_have_value('企业订单落地')
-    page.locator('#add-event').click();expect(page.locator('[data-event]')).to_have_count(9)
-    page.locator('#remove-event').click();expect(page.locator('[data-event]')).to_have_count(8)
+    page.locator('#add-event').click();expect(page.locator('[data-event]')).to_have_count(13)
+    page.locator('#remove-event').click();expect(page.locator('[data-event]')).to_have_count(12)
     page.locator('[data-event="1"]').click()
     page.get_by_role('button',name='保存活动剧本',exact=True).click()
     expect(page.locator('[data-draft-status]')).to_have_text('与云端版本一致')
@@ -76,13 +76,10 @@ with server() as base, sync_playwright() as p:
     touch.screenshot(path=str(out/'host-editor-mobile.png'),full_page=True)
     page.locator('.host-tabs [data-host-tab="run"]').click()
     page.locator('[data-control="start"]').click();page.locator('#confirm-control').click()
-    page.locator('[data-control="pause"]').wait_for()
-    page.locator('[data-control="pause"]').click();page.locator('#confirm-control').click()
-    expect(page.locator('[data-control="resume"]')).to_be_visible()
-    frozen=page.locator('[data-clock]').inner_text();page.wait_for_timeout(1200)
-    assert page.locator('[data-clock]').inner_text()==frozen
-    page.reload();page.locator('[data-control="resume"]').wait_for()
-    assert page.locator('[data-clock]').inner_text()==frozen
+    page.locator('[data-control="next"]').wait_for()
+    assert page.locator('[data-control="pause"]').count()==0
+    assert admin.call('state')['phase']=='open'
+    page.reload();page.locator('[data-control="next"]').wait_for()
     page.screenshot(path=str(out/'host-run.png'),full_page=True)
     page.locator('.host-tabs [data-host-tab="scenario"]').click()
     expect(page.locator('[data-round="title"]')).to_be_disabled()
@@ -97,7 +94,7 @@ with server() as base, sync_playwright() as p:
     # A participant can review their own actual fill after closing, never private notes.
     code=admin.call('admin/participants',{'count':1})['codes'][0]['code']
     assert spectator.request.post(base+'/api/join',data={'code':code,'nickname':'复盘同学'}).ok
-    s=admin.call('state');s=admin.call('admin/control',{'action':'resume','version':s['version']})
+    s=admin.call('state')
     assert spectator.request.post(base+'/api/trade',data={'symbol':s['stocks'][0]['symbol'],'side':'buy','quantity':10,'version':s['version'],'requestId':str(uuid.uuid4())}).ok
     admin.call('admin/control',{'action':'end','version':s['version']})
     public.reload();public.locator('.phase-pill.ended').wait_for()
@@ -109,4 +106,4 @@ with server() as base, sync_playwright() as p:
     expect(public.get_by_role('heading',name='最终排名')).to_be_visible()
     assert not errors,errors
     browser.close()
-    print('PASS: visual event/price editor; draft retention and version conflicts; safe import; isolated preview; private notes; desktop/touch admin layouts; locked live scenario; persistent paused countdown; three participant tabs')
+    print('PASS: visual event/price editor; draft retention and version conflicts; safe import; isolated preview; private notes; desktop/touch admin layouts; locked live scenario; persistent round without lecture pause; three participant tabs')

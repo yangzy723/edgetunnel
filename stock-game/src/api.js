@@ -1,5 +1,5 @@
-import { defaultScenario, validateScenario } from "./scenario.js";
-import { nextStage, controlTransition, publicTiming } from "./timeline.js";
+import { defaultScenario, validateScenario, realizePrices } from "./scenario.js";
+import { nextStage, controlTransition, publicTiming, quoteRound } from "./timeline.js";
 
 const INITIAL_CASH = 10000000; // ¥100,000, in cents
 const SESSION_AGE = 86400 * 2;
@@ -42,6 +42,7 @@ async function body(request) {
 const initialized = new WeakMap();
 const schema = [
   `CREATE TABLE IF NOT EXISTS stock_settings (id INTEGER PRIMARY KEY CHECK(id=1), scenario TEXT NOT NULL, phase TEXT NOT NULL, round_index INTEGER NOT NULL, version INTEGER NOT NULL, revision INTEGER NOT NULL, operation_id TEXT)`,
+  `CREATE TABLE IF NOT EXISTS stock_realization (id INTEGER PRIMARY KEY CHECK(id=1), prices TEXT)`,
   `CREATE TABLE IF NOT EXISTS stock_clock (id INTEGER PRIMARY KEY CHECK(id=1), deadline INTEGER, remaining INTEGER, resume_phase TEXT)`,
   `CREATE TABLE IF NOT EXISTS stock_players (id TEXT PRIMARY KEY, nickname TEXT NOT NULL, code_hash TEXT UNIQUE NOT NULL, cash INTEGER NOT NULL CHECK(cash>=0), joined INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS stock_sessions (hash TEXT PRIMARY KEY, role TEXT NOT NULL, player_id TEXT, expires INTEGER NOT NULL)`,
@@ -57,7 +58,8 @@ async function database(binding) {
     const ready=binding.batch([
       ...schema.map(sql=>binding.prepare(sql)),
       binding.prepare("INSERT OR IGNORE INTO stock_settings VALUES(1,?,'waiting',0,1,1,NULL)").bind(JSON.stringify(defaultScenario)),
-      binding.prepare("INSERT OR IGNORE INTO stock_clock(id) VALUES(1)")
+      binding.prepare("INSERT OR IGNORE INTO stock_clock(id) VALUES(1)"),
+      binding.prepare("INSERT OR IGNORE INTO stock_realization(id) VALUES(1)")
     ]);
     initialized.set(binding,ready);
     ready.catch(()=>initialized.delete(binding));
@@ -67,7 +69,8 @@ async function database(binding) {
   return binding;
 }
 function quotes(s) {
-  return s.scenario.stocks.map((stock,i)=>({...stock,price:s.scenario.rounds[s.round_index].prices[i],previous:s.scenario.rounds[Math.max(0,s.round_index-1)].prices[i],history:s.scenario.rounds.slice(0,s.round_index+1).map((r,n)=>({round:n+1,price:r.prices[i]}))}));
+  const round=quoteRound(s),prices=s.realizedPrices||s.scenario.rounds.map(r=>r.prices);
+  return s.scenario.stocks.map((stock,i)=>({...stock,price:prices[round][i],previous:prices[Math.max(0,round-1)][i],history:prices.slice(0,round+1).map((p,n)=>({round:n+1,price:p[i]}))}));
 }
 function ranking(s,players,positions) {
   const prices=new Map(quotes(s).map(q=>[q.symbol,q.price])), values=new Map();
@@ -76,8 +79,8 @@ function ranking(s,players,positions) {
   let rank=0,previous=null;
   return sorted.map((p,i)=>{if(p.assets!==previous)rank=i+1;previous=p.assets;return {...p,rank};});
 }
-const settingsRow = row=>({...row,scenario:validateScenario(JSON.parse(row.scenario))});
-const settingsSQL = "SELECT s.*,c.deadline,c.remaining,c.resume_phase FROM stock_settings s JOIN stock_clock c ON c.id=s.id WHERE s.id=1";
+const settingsRow = ({realized_prices,...row})=>({...row,scenario:validateScenario(JSON.parse(row.scenario)),realizedPrices:realized_prices?JSON.parse(realized_prices):null});
+const settingsSQL = "SELECT s.*,c.deadline,c.remaining,c.resume_phase,r.prices AS realized_prices FROM stock_settings s JOIN stock_clock c ON c.id=s.id JOIN stock_realization r ON r.id=s.id WHERE s.id=1";
 const fillFields = "id,symbol,side,quantity,price,fee,round_index,created";
 class StockService {
   constructor(db,env){this.db=db;this.env=env;}
@@ -90,6 +93,7 @@ class StockService {
     const result = await this.db.batch([
       this.stmt("UPDATE stock_settings SET phase=?,round_index=?,version=version+1,revision=revision+1,operation_id=? WHERE id=1 AND version=?", plan.phase,plan.round_index,op,s.version),
       this.stmt("UPDATE stock_clock SET deadline=?,remaining=?,resume_phase=? WHERE id=1 AND EXISTS(SELECT 1 FROM stock_settings WHERE operation_id=?)",plan.deadline,plan.remaining,plan.resume_phase,op),
+      ...(action==="start"?[this.stmt("UPDATE stock_realization SET prices=? WHERE id=1 AND EXISTS(SELECT 1 FROM stock_settings WHERE operation_id=?)",JSON.stringify(realizePrices(s.scenario)),op)]:[]),
       this.audit(action,{round:plan.round_index+1,phase:plan.phase},op)
     ]);
     return !!result[0].meta.changes;
@@ -99,7 +103,7 @@ class StockService {
     // scenario length; simultaneous requests arbitrate each transition using CAS.
     for(let i=0;i<42;i++) {
       const s=await this.settings(),now=Date.now();
-      if(s.scenario.mode!=="auto" || !["open","briefing"].includes(s.phase) || s.deadline==null || s.deadline>now)return;
+      if(!["open","briefing"].includes(s.phase) || s.deadline==null || s.deadline>now)return;
       await this.transition(s,nextStage(s,s.deadline),"auto_stage");
     }
     fail("活动正在同步，请稍后重试。",503);
@@ -108,7 +112,7 @@ class StockService {
   async publicState(){
     const data=await this.db.batch([this.stmt(settingsSQL),this.stmt("SELECT id,nickname,cash FROM stock_players WHERE joined=1"),this.stmt("SELECT * FROM stock_positions WHERE quantity>0")]);
     const s=settingsRow(data[0].results[0]);
-    return {name:s.scenario.name,timing:publicTiming(s),phase:s.phase,round:s.round_index+1,totalRounds:s.scenario.rounds.length,version:s.version,revision:s.revision,initialCash:INITIAL_CASH,feeRate:.001,roundTitle:s.scenario.rounds[s.round_index].title,news:s.scenario.rounds.slice(0,s.round_index+1).map((r,i)=>({round:i+1,title:r.title,text:r.news})).reverse(),stocks:quotes(s),ranking:ranking(s,data[1].results,data[2].results)};
+    return {name:s.scenario.name,timing:publicTiming(s),quoteRound:quoteRound(s)+1,phase:s.phase,round:s.round_index+1,totalRounds:s.scenario.rounds.length,version:s.version,revision:s.revision,initialCash:INITIAL_CASH,feeRate:.001,roundTitle:s.scenario.rounds[s.round_index].title,news:s.scenario.rounds.slice(0,s.round_index+1).map((r,i)=>({round:i+1,title:r.title,text:r.news})).reverse(),stocks:quotes(s),ranking:ranking(s,data[1].results,data[2].results)};
   }
   async personal(id){
     const data=await this.db.batch([this.stmt("SELECT id,nickname,cash FROM stock_players WHERE id=?",id),this.stmt("SELECT symbol,quantity,cost FROM stock_positions WHERE player_id=? AND quantity>0",id),this.stmt(`SELECT ${fillFields} FROM stock_trades WHERE player_id=? ORDER BY id DESC LIMIT 200`,id)]);
@@ -207,6 +211,7 @@ class StockService {
     }
     if(path.startsWith("/api/admin/")){
       await this.auth(request,"admin");
+      if(method==="GET"&&path==="/api/admin/template")return json(validateScenario(defaultScenario));
       if(method==="GET"&&path==="/api/admin/state"){
         const data=await this.db.batch([this.stmt(settingsSQL),this.stmt("SELECT id,nickname,joined FROM stock_players"),this.stmt("SELECT * FROM stock_audit ORDER BY id DESC LIMIT 30")]);
         return json({...settingsRow(data[0].results[0]),players:data[1].results,audit:data[2].results});

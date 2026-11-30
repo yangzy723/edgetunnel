@@ -20,12 +20,11 @@ let state, player = null, host = null, selected, side = "buy", quantity = 100;
 let refreshTimer, toastTimer, refreshPromise, refreshAgain = false, pollTimer, pollBusy = false, lastFullSync = 0;
 let pendingOrder = null, orderInFlight = false, uncertainOrder = false, newCodes = [];
 let lastView = "", draftDirty = false, scenarioDraft = null, draftVersion = null, jsonDraft = null, editorRound = 0, hostTab = "run";
-let timingReceived=performance.now(), deadlineRequested=null, previewTimer, renderedVersion=null;
-let deferredRender = false;
+let timingReceived=performance.now(), deadlineRequested=null, previewTimer, renderedVersion=null, renderedScene="", renderedQuoteRound=null;
 let quoteSearch = "", quoteSort = "default", quoteDirection = -1, chartMode = "chart";
 const main = $("#main"), dialog = $("#dialog");
-// Let the user's click finish before applying a push update deferred while typing.
-main.addEventListener("focusout",()=>setTimeout(()=>{if(deferredRender && !dialog.open)render();},100));
+function bind(el,event,fn){if(el)el["on"+event]=fn;}
+function on(selector,event,fn){bind($(selector),event,fn);}
 function view() { const hash = location.hash.slice(1); return ["market","portfolio","ranking","admin","screen"].includes(hash) ? hash : "market"; }
 function toast(message) {
   clearTimeout(toastTimer); $("#toast").textContent = message; $("#toast").classList.add("visible");
@@ -37,7 +36,7 @@ async function api(path, data) {
   if (!response.ok) { const e = new Error(result.error || "操作失败，请重试。"); e.status = response.status; throw e; }
   return result;
 }
-function phaseLabel() { return { waiting:"等待开赛", open:"交易进行中", paused:"讲解与暂停", briefing:"阅读新消息", ended:"比赛已结束" }[state.phase]; }
+function phaseLabel() { return { waiting:"等待开赛", open:"交易进行中", paused:"交易已停止", briefing:"阅读新消息", ended:"比赛已结束" }[state.phase]; }
 function phasePill() { return `<span class="phase-pill ${state.phase}">${phaseLabel()}</span>`; }
 function stock() { return state.stocks.find(s => s.symbol === selected) || state.stocks[0]; }
 function position(symbol = selected) { return player?.positions.find(p => p.symbol === symbol) || { quantity:0, cost:0 }; }
@@ -52,7 +51,7 @@ function summary() {
   if(!player)return `<section class="entry-notice"><div><strong>用模拟资金，做一次自己的投资决策。</strong><p>输入参与码领取 ¥${money(state.initialCash)}，看资讯、选股票、买卖并查看排名。</p></div><button class="button" data-action="join">参与比赛</button></section>`;
   const total=assets(),gain=(total-state.initialCash)/state.initialCash,rank=state.ranking.find(p=>p.id===player.id)?.rank;
   const metrics=[['总资产',money(total),''],['可用资金',money(player.cash),''],['累计收益率',percent(gain),tone(gain)],[state.phase==='ended'?'最终排名':'当前排名',rank?`${rank} / ${state.ranking.length}`:'—','']];
-  return `<section class="account-strip" aria-label="账户资产">${metrics.map(([label,value,color])=>`<div class="account-metric"><span>${label}</span><strong class="${color}">${value}</strong></div>`).join('')}</section>`;
+  return `<section class="account-strip" aria-label="账户资产">${metrics.map(([label,value,color])=>`<div class="account-metric"><span>${label}</span><strong data-motion-key="account-${label}" class="${color}">${value}</strong></div>`).join('')}</section>`;
 }
 function heading(title, subtitle) {
   return `<div class="page-heading"><div><h1>${title}</h1><p class="subtitle">${subtitle}</p></div>${phasePill()}</div>`;
@@ -61,7 +60,7 @@ function quoteRows() {
   const term=quoteSearch.trim().toLowerCase();
   let list=state.stocks.filter(q=>`${q.name} ${q.symbol} ${q.sector}`.toLowerCase().includes(term));
   if(quoteSort!=="default")list=[...list].sort((a,b)=>quoteDirection*(quoteSort==="price"?a.price-b.price:(a.price-a.previous)/a.previous-(b.price-b.previous)/b.previous));
-  return list.length ? list.map(q=>{const change=(q.price-q.previous)/q.previous;return `<button class="quote-row ${q.symbol===selected?"selected":""}" data-stock="${esc(q.symbol)}" aria-pressed="${q.symbol===selected}"><span class="quote-name">${esc(q.name)}<small>${esc(q.symbol)}</small></span><span class="quote-number ${tone(change)}">${money(q.price)}</span><span class="quote-number ${tone(change)}">${percent(change)}</span></button>`;}).join("") : '<div class="empty">未找到相关股票</div>';
+  return list.length ? list.map(q=>{const change=(q.price-q.previous)/q.previous;return `<button data-motion-key="quote-${esc(q.symbol)}" class="quote-row ${q.symbol===selected?"selected":""}" data-stock="${esc(q.symbol)}" aria-pressed="${q.symbol===selected}"><span class="quote-name">${esc(q.name)}<small>${esc(q.symbol)}</small></span><span class="quote-number ${tone(change)}">${money(q.price)}</span><span class="quote-number ${tone(change)}">${percent(change)}</span></button>`;}).join("") : '<div class="empty">未找到相关股票</div>';
 }
 function watchlist() {
   return `<section class="card watchlist-panel" aria-label="股票行情"><div class="panel-heading"><h2>全部股票</h2><span class="meta">${state.stocks.length} 只</span></div><label class="quote-search"><span class="sr-only">搜索股票名称、代码或行业</span><input id="quote-search" type="search" placeholder="名称 / 代码 / 行业" value="${esc(quoteSearch)}" autocomplete="off"></label><div class="quote-columns"><span>名称 / 代码</span><button data-sort="price" aria-label="按最新价排序">最新价${quoteSort==="price"?`<small>${quoteDirection===-1?"降序":"升序"}</small>`:""}</button><button data-sort="change" aria-label="按涨跌幅排序">涨跌幅${quoteSort==="change"?`<small>${quoteDirection===-1?"降序":"升序"}</small>`:""}</button></div><div id="quote-rows">${quoteRows()}</div><div class="watchlist-foot">人民币 · 本轮即时成交</div></section>`;
@@ -84,9 +83,9 @@ function renderMarket() {
   return `${heading("行情中心", `第 ${state.round} / ${state.totalRounds} 轮 · ${esc(state.roundTitle)}`)}${roundBanner()}${summary()}
   <div class="terminal-layout">${watchlist()}<div class="chart-column">
     <section class="card quote-detail"><div class="card-head"><div class="stock-heading"><h2>${esc(q.name)}</h2><span class="stock-code">${esc(q.symbol)}</span><span class="sector-tag">${esc(q.sector)}</span></div><button class="text-button mobile-trade-jump" id="jump-to-trade">交易</button></div>
-      <div class="price-row"><span class="stock-price ${tone(change)}">${money(q.price)}</span><div class="price-change ${tone(change)}"><span>${q.price-q.previous>0?"+":""}${money(q.price-q.previous)}</span><span>${percent(change)}</span></div><span class="quote-currency">人民币</span></div>
+      <div class="price-row"><span data-motion-key="stock-price" class="stock-price ${tone(change)}">${money(q.price)}</span><div class="price-change ${tone(change)}"><span>${q.price-q.previous>0?"+":""}${money(q.price-q.previous)}</span><span>${percent(change)}</span></div><span class="quote-currency">人民币</span></div>
       <dl class="quote-stats"><div><dt>上一轮</dt><dd>${money(q.previous)}</dd></div><div><dt>开赛价</dt><dd>${money(prices[0])}</dd></div><div><dt>阶段最高</dt><dd>${money(Math.max(...prices))}</dd></div><div><dt>阶段最低</dt><dd>${money(Math.min(...prices))}</dd></div></dl>
-      <div class="chart-toolbar"><div class="chart-tabs"><button data-chart="chart" class="${chartMode==="chart"?"active":""}" aria-pressed="${chartMode==="chart"}">价格走势</button><button data-chart="history" class="${chartMode==="history"?"active":""}" aria-pressed="${chartMode==="history"}">历史报价</button></div><span id="chart-readout" class="meta">第 ${state.round} 轮 · ${money(q.price)} 元</span></div>
+      <div class="chart-toolbar"><div class="chart-tabs"><button data-chart="chart" class="${chartMode==="chart"?"active":""}" aria-pressed="${chartMode==="chart"}">价格走势</button><button data-chart="history" class="${chartMode==="history"?"active":""}" aria-pressed="${chartMode==="history"}">历史报价</button></div><span id="chart-readout" class="meta">第 ${state.quoteRound??state.round} 轮 · ${money(q.price)} 元</span></div>
       ${chartMode==="chart"?`<div class="chart-wrap">${chart(q)}</div>${q.history.length===1?'<p class="chart-note">首轮报价，暂无历史走势</p>':""}`:history}
       <div class="chart-footer"><span>${esc(q.description)}</span></div></section>
       <section class="card news-panel"><details><summary>此前资讯 · ${Math.max(0,state.news.length-1)} 条</summary><div class="news-list">${state.news.slice(1).map(n=>`<article class="news-item"><span class="news-round">第 ${n.round} 轮</span><div><h3>${esc(n.title)}</h3><p>${esc(n.text)}</p></div></article>`).join('')||'<div class="empty">后续资讯将在活动推进时发布。</div>'}</div></details></section>
@@ -113,7 +112,7 @@ function portfolio() {
 }
 function rankingTable(limit) {
   const list = state.ranking.slice(0,limit || 200);
-  return list.length ? `<div class="card table-scroll"><table><thead><tr><th>名次</th><th>参与者</th><th>总资产</th><th>累计收益率</th></tr></thead><tbody>${list.map(p=>`<tr class="${view()!=="screen" && player?.id===p.id?"me-row":""}"><td><span class="rank-number ${p.rank<=3?"winner":""}">${p.rank}</span></td><td class="table-name">${esc(p.nickname)}${view()!=="screen" && player?.id===p.id?'<span class="badge">我</span>':""}</td><td>¥${money(p.assets)}</td><td class="rank-return ${tone(p.returnRate)}">${percent(p.returnRate)}</td></tr>`).join("")}</tbody></table></div>` : '<div class="card empty">暂无参赛账户</div>';
+  return list.length ? `<div class="card table-scroll"><table><thead><tr><th>名次</th><th>参与者</th><th>总资产</th><th>累计收益率</th></tr></thead><tbody>${list.map(p=>`<tr data-motion-key="rank-${esc(p.id)}" class="${view()!=="screen" && player?.id===p.id?"me-row":""}"><td><span class="rank-number ${p.rank<=3?"winner":""}">${p.rank}</span></td><td class="table-name">${esc(p.nickname)}${view()!=="screen" && player?.id===p.id?'<span class="badge">我</span>':""}</td><td>¥${money(p.assets)}</td><td class="rank-return ${tone(p.returnRate)}">${percent(p.returnRate)}</td></tr>`).join("")}</tbody></table></div>` : '<div class="card empty">暂无参赛账户</div>';
 }
 function ranking() {
   const me=state.ranking.find(p=>p.id===player?.id);
@@ -128,15 +127,15 @@ function roundClock() {
 }
 function roundBanner() {
   const latest=state.news[0];
-  const message=state.phase==='waiting'?'先了解公司与规则，等待老师开赛。':state.phase==='briefing'?'新资讯与报价已发布，请先阅读，倒计时结束后开放交易。':state.phase==='paused'?'交易与倒计时均已暂停，请跟随老师讨论。':state.phase==='ended'?'比赛已收盘，持仓按最终报价计入成绩。':'结合新闻判断，按自己的计划进行交易。';
-  return `<section class="round-banner ${state.phase}" aria-label="比赛进度"><div class="round-news"><span class="eyebrow">${state.phase==='ended'?'本场已结束':`第 ${state.round} / ${state.totalRounds} 轮`} · ${state.timing?.automatic?'自动赛程':'老师推进'}</span><h2>${esc(latest.title)}</h2><p>${esc(latest.text)}</p><small>${message}</small></div>${roundClock()}<div class="round-progress" aria-label="轮次进度">${state.stocks[0].history.map((_,i)=>`<span class="${i===state.round-1?'current':''}"></span>`).join('')}${Array.from({length:state.totalRounds-state.round},()=>'<span class="future"></span>').join('')}</div></section>`;
+  const message=state.phase==='waiting'?'先了解公司与规则，等待老师开赛。':state.phase==='briefing'?state.quoteRound<state.round?'新消息已发布。当前显示上一轮报价，阅读结束后统一更新价格并开放交易。':'资讯与新报价已发布，阅读结束后开放交易。':state.phase==='paused'?'交易暂时停止，等待主持人恢复。':state.phase==='ended'?'比赛已收盘，持仓按最终报价计入成绩。':'结合新闻判断，按自己的计划进行交易。';
+  return `<section class="round-banner ${state.phase}" aria-label="比赛进度"><div data-motion-key="round-news" class="round-news"><span class="eyebrow">${state.phase==='ended'?'本场已结束':`第 ${state.round} / ${state.totalRounds} 轮`} · ${state.timing?.automatic?(state.timing.held?'赛程已停住':'自动赛程'):'逐轮推进'}</span><h2>${esc(latest.title)}</h2><p>${esc(latest.text)}</p><small>${message}</small></div>${roundClock()}<div class="round-progress" aria-label="轮次进度">${state.stocks[0].history.map((_,i)=>`<span class="${i===state.round-1?'current':''}"></span>`).join('')}${Array.from({length:state.totalRounds-state.round},()=>'<span class="future"></span>').join('')}</div></section>`;
 }
 function updateClock() {
   if(!state||document.visibilityState!=="visible")return;
   const t=state.timing,ms=t?.deadline==null?t?.remainingMs:Math.max(0,t.deadline-t.serverNow-(performance.now()-timingReceived));
   const seconds=Math.max(0,Math.ceil((ms||0)/1000));
-  const label=state.phase==='waiting'?'等待老师开赛':state.phase==='ended'?'最终成绩已结算':state.phase==='paused'?(t?.discussion?'讲解结束后继续':'计时已冻结'):state.phase==='briefing'?'距离开放交易':t?.automatic?'本轮交易剩余':'当前为手动赛程';
-  const text=ms==null?'—':`${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;
+  const label=state.phase==='waiting'?'等待老师开赛':state.phase==='ended'?'最终成绩已结算':state.phase==='paused'?'等待恢复交易':state.phase==='briefing'?'距离开放交易':t?.held?'停留本轮 · 可继续交易':t?.automatic?'本轮交易剩余':'等待发布下一轮';
+  const text=ms==null||t?.held&&state.phase==='open'?'—':`${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;
   document.querySelectorAll('[data-clock-label]').forEach(el=>{if(el.textContent!==label)el.textContent=label;});
   document.querySelectorAll('[data-clock]').forEach(el=>{if(el.textContent!==text)el.textContent=text;el.classList.toggle('time-low',seconds<=15&&ms!=null&&state.phase!=='paused');});
   if(t?.deadline!=null&&ms<=0&&deadlineRequested!==t.deadline){deadlineRequested=t.deadline;if($('#order-estimate'))updateEstimate();poll();}
@@ -153,19 +152,19 @@ function adminTabs() {
   return `<nav class="host-tabs" aria-label="管理功能">${[['run','运行台'],['scenario','活动剧本'],['people','参与者与成绩']].map(([key,label])=>`<button data-host-tab="${key}" class="${hostTab===key?'active':''}" aria-pressed="${hostTab===key}">${label}</button>`).join('')}</nav>`;
 }
 function hostRun() {
-  const s=host.scenario,current=s.rounds[state.round-1],next=s.rounds[state.round];
+  const current=host.scenario.rounds[state.round-1],next=host.scenario.rounds[state.round];
   const automatic=state.timing.automatic;
-  return `<div class="host-grid"><section class="card host-card"><div class="panel-title"><div><span class="eyebrow">${automatic?'自动赛程':'手动赛程'}</span><h2>交易与轮次</h2></div>${roundClock()}</div><h3 class="current-event">${esc(current.title)}</h3><p class="subtitle">${esc(current.news)}</p>${current.notes?`<div class="teacher-note"><strong>本轮教学提示</strong><p>${esc(current.notes)}</p></div>`:''}
-    ${state.phase==='waiting'?`<div class="preflight"><span>${s.stocks.length} 只股票</span><span>${s.rounds.length} 轮事件</span><span>${automatic?'约 '+durationLabel(s.rounds.reduce((n,r,i)=>n+r.durationSeconds+(i?r.briefingSeconds:0),0)):'手动掌握节奏'}</span></div><p class="subtitle">先检查剧本、预演并发放参与码。${s.rounds.some(r=>r.pauseAfter)?'剧本包含讲解停点，届时会自动暂停。':''}</p>`:''}
-    <div class="control-buttons">${state.phase==='waiting'?`<button class="button" data-control="start" ${draftDirty?'disabled':''}>开始比赛</button><button class="button ghost" data-host-tab="scenario">检查活动剧本</button>`:''}${['open','briefing'].includes(state.phase)?'<button class="button" data-control="pause">暂停讲解</button>':''}${state.phase==='paused'?`<button class="button" data-control="resume">继续比赛</button>${!automatic?`<button class="button secondary" data-control="next" ${state.round>=state.totalRounds?'disabled':''}>发布下一轮</button>`:''}`:''}${state.phase!=='ended'?'<button class="button ghost" data-preview>本机预演</button>':''}</div>
-    ${['waiting','ended'].includes(state.phase)?'':`<div class="host-tools">${automatic&&['open','briefing'].includes(state.phase)?`<button class="text-button" data-control="advance">${state.phase==='briefing'?'立即开放交易':state.round===state.totalRounds?'提前收盘':'提前进入下一轮'}</button>`:''}${automatic&&!state.timing.discussion?'<button class="text-button" data-control="extend">本阶段延长 1 分钟</button>':''}${automatic&&state.phase==='paused'&&state.round<state.totalRounds?'<button class="text-button" data-control="next">暂停中发布下一轮</button>':''}<button class="text-button danger-text" data-control="end">结束比赛</button></div>`}
-    ${draftDirty?'<div class="host-notice">有未保存的剧本，请先保存或恢复云端版本，再开始比赛。</div>':''}${state.phase==='ended'?'<div class="host-notice">本场已结束，成绩和成交记录已保留，可在“参与者与成绩”导出。</div>':''}
-    <details class="timeline-details"><summary>完整赛程 · 仅主持人可见</summary><div class="timeline">${s.rounds.map((r,i)=>`<div class="timeline-item ${i+1===state.round?'current':''}"><span>R${i+1} · ${esc(r.title)}<small>${durationLabel(r.durationSeconds)}${r.pauseAfter?' · 讲解停点':''}</small></span><small>${i+1<state.round?'已发布':i+1===state.round?'当前轮次':'未发布'}</small></div>`).join('')}</div></details>
-    <div class="host-tools"><a class="button ghost small" href="#screen">打开现场大屏</a><button class="button ghost small" id="host-logout">退出主持人</button></div></section>
-    <section class="card host-card"><h2>现场概览</h2><div class="host-stats"><div><strong>${host.players.filter(p=>p.joined).length}</strong><span>已入场</span></div><div><strong>${host.players.length}</strong><span>已发放名额</span></div></div>${next?`<div class="next-event"><span class="eyebrow">下一条事件 · 仅主持人可见</span><h3>${esc(next.title)}</h3><p>${esc(next.news)}</p></div>`:'<div class="next-event"><h3>最后一轮</h3><p>本轮结束后将收盘并生成最终排名。</p></div>'}<button class="button secondary" data-host-tab="people">管理参与者与导出</button><div class="section-heading"><h2>最近操作</h2></div>${auditList()}</section></div>`;
+  return `<div class="host-grid"><section class="card host-card"><div class="panel-title"><div><span class="eyebrow">${automatic?'自动赛程':'逐轮推进'}</span><h2>交易与轮次</h2></div>${roundClock()}</div><h3 class="current-event" data-motion-key="host-current-event">${esc(current.title)}</h3><p class="subtitle">${esc(current.news)}</p>${current.notes?`<div class="teacher-note"><strong>本轮教学提示</strong><p>${esc(current.notes)}</p></div>`:''}
+  <p class="host-explanation">${state.phase==='waiting'?'先检查剧本并发放参与码，准备好后开始比赛。':state.phase==='briefing'?'参与者正在阅读新消息，阅读结束后统一开放交易。':automatic?(state.timing.held?'自动推进已关闭，交易照常进行；你可以随时发布下一轮。':'按计划计时推进，也可以提前发布下一轮或停止自动推进。'):'当前轮次不会自行结束。可以随时讨论，准备好后再发布下一轮；交易照常进行。'}</p>
+  <div class="control-buttons">${state.phase==='waiting'?`<button class="button" data-control="start" ${draftDirty?'disabled':''}>开始比赛</button><button class="button ghost" data-host-tab="scenario">检查活动剧本</button>`:state.phase==='open'?`<button class="button" data-control="${state.round<state.totalRounds?'next':'end'}">${state.round<state.totalRounds?'发布下一轮':'结束比赛并结算'}</button>`:state.phase==='briefing'?'<button class="button secondary" data-control="advance">立即更新报价并开盘</button>':state.phase==='paused'?'<button class="button" data-control="resume">恢复交易</button>':''}<button class="button ghost" data-preview>本机预演</button></div>
+  ${automatic&&state.phase==='open'?`<div class="host-tools"><button class="text-button" data-control="${state.timing.held?'continue':'hold'}">${state.timing.held?'恢复自动推进':'停止自动推进'}</button><button class="text-button" data-control="extend">本轮延长 1 分钟</button></div>`:''}
+  ${draftDirty?'<div class="host-notice">有未保存的剧本，请先保存或恢复云端版本。</div>':''}${state.phase==='ended'?'<div class="host-notice">本场已结算，可以导出成绩并回看交易。</div>':''}
+  <details class="timeline-details"><summary>完整赛程 · 仅主持人可见</summary><div class="timeline">${host.scenario.rounds.map((r,i)=>`<div class="timeline-item ${i+1===state.round?'current':''}"><span>第 ${i+1} 轮 · ${esc(r.title)}</span><small>${i+1<state.round?'已发布':i+1===state.round?'当前轮次':'未发布'}</small></div>`).join('')}</div></details><div class="host-tools"><a class="button ghost small" href="#screen">打开现场大屏</a><button class="button ghost small" id="host-logout">退出主持人</button></div></section>
+  <section class="card host-card"><h2>现场概览</h2><div class="host-stats"><div><strong data-motion-key="joined">${host.players.filter(p=>p.joined).length}</strong><span>已入场</span></div><div><strong data-motion-key="invited">${host.players.length}</strong><span>已发放名额</span></div></div>${next?`<div class="next-event"><span class="eyebrow">下一条事件 · 主持人预览</span><h3>${esc(next.title)}</h3><p>${esc(next.news)}</p></div>`:'<div class="next-event"><h3>最后一轮</h3><p>准备好后结束比赛，按当前报价结算。</p></div>'}<button class="button secondary" data-host-tab="people">管理参与者与导出</button><div class="section-heading"><h2>最近操作</h2></div>${auditList()}</section></div>`;
 }
+
 function auditList() {
-  const labels={start:'开始比赛',pause:'暂停讲解',resume:'继续比赛',next:'发布下一轮',end:'结束比赛',scenario:'保存活动剧本',create_participants:'生成参与名额',auto_stage:'自动推进阶段',advance:'提前推进',extend:'延长当前阶段'};
+  const labels={start:'开始比赛',pause:'停止交易',resume:'恢复交易',hold:'停止自动推进',continue:'恢复自动推进',next:'发布下一轮',end:'结束比赛',scenario:'保存活动剧本',create_participants:'生成参与名额',auto_stage:'自动推进阶段',advance:'提前推进',extend:'延长当前阶段'};
   return `<ul class="audit-list">${host.audit.slice(0,8).map(a=>`<li><span>${esc(labels[a.action]||a.action)}</span><time>${new Date(a.created).toLocaleTimeString('zh-CN',{hour12:false})}</time></li>`).join('')||'<li>尚无操作记录</li>'}</ul>`;
 }
 function hostPeople() {
@@ -175,7 +174,7 @@ function scenarioEditor() {
   const s=draft(),locked=state.phase!=='waiting';
   editorRound=Math.min(editorRound,s.rounds.length-1);
   const r=s.rounds[editorRound];
-  return `<section class="card scenario-card"><div class="editor-heading"><div><h2>活动剧本</h2><p class="subtitle">预设新闻、涨跌与交易时长，开赛后按顺序运行。未来行情与教学备注仅主持人可见。</p></div><button class="button ghost small" data-preview>本机预演</button></div>${locked?'<div class="host-notice">比赛已开始，剧本保持锁定。仍可查看、下载和预演。</div>':''}<form id="scenario-form"><fieldset class="editor-fieldset"><div class="scenario-settings"><label class="field">活动名称<input data-config="name" value="${esc(s.name)}" maxlength="60" required></label><label class="field">运行方式<select data-config="mode"><option value="auto" ${s.mode==='auto'?'selected':''}>自动推进 · 推荐</option><option value="manual" ${s.mode==='manual'?'selected':''}>老师手动推进</option></select></label></div><div class="event-editor"><div class="event-sidebar"><div class="event-list" role="group" aria-label="事件列表">${s.rounds.map((item,i)=>`<button type="button" data-event="${i}" class="${i===editorRound?'selected':''}"><span class="event-index">${i+1}</span><span>${esc(item.title)}<small>${durationLabel(item.durationSeconds)}${item.pauseAfter?' · 讲解':''}</small></span></button>`).join('')}</div><button type="button" class="button ghost full small" id="add-event" ${s.rounds.length>=20?'disabled':''}>＋ 添加事件</button></div><div class="event-fields"><div class="event-heading"><span class="eyebrow">第 ${editorRound+1} 轮${editorRound===0?' · 开盘设置':''}</span><button type="button" class="text-button danger-text" id="remove-event" ${s.rounds.length<=2?'disabled':''}>移除此轮</button></div><label class="field">事件标题<input data-round="title" value="${esc(r.title)}" maxlength="40" required></label><label class="field">发布给参与者的新闻<textarea data-round="news" rows="3" maxlength="600">${esc(r.news)}</textarea></label><div class="timing-fields"><label class="field">交易时间（分钟）<input data-round="durationSeconds" type="number" value="${r.durationSeconds/60}" min="0.25" max="120" step="any" required></label><label class="field">阅读时间（秒）<input data-round="briefingSeconds" type="number" value="${r.briefingSeconds}" min="0" max="120" step="1" required ${editorRound===0?'disabled':''}></label></div><label class="checkbox-field"><input data-round="pauseAfter" type="checkbox" ${r.pauseAfter?'checked':''}> 本轮交易结束后暂停，留出讲解时间</label><div class="section-heading"><h3>${editorRound?'设置相对上一轮的涨跌':'设置开盘价格'}</h3></div><p class="editor-hint">${editorRound?'输入涨跌百分比，自动预览新价格。调整本轮不会改变其他轮次已设定的价格。':'以人民币元填写。初始资金为每人 100,000 元。'}</p><div class="price-editor">${s.stocks.map((q,i)=>{const previous=editorRound?s.rounds[editorRound-1].prices[i]:r.prices[i];return `<label class="price-edit-row"><span>${esc(q.name)}<small>${esc(q.symbol)}</small></span><span class="price-input"><input data-price="${i}" type="number" step="any" ${editorRound?'min="-99" max="1000"':'min="0.01" max="100000"'} value="${editorRound?Number(((r.prices[i]/previous-1)*100).toFixed(2)):r.prices[i]/100}" required><small>${editorRound?'%':'元'}</small></span><strong data-price-preview="${i}">¥${money(r.prices[i])}</strong></label>`;}).join('')}</div><label class="field teacher-field">教学备注 · 仅主持人可见<textarea data-round="notes" rows="2" maxlength="600" placeholder="例如：讨论分散持仓，以及盈利与风险之间的关系。">${esc(r.notes)}</textarea></label></div></div><details class="stock-editor"><summary>股票资料</summary><div class="stock-form-grid">${s.stocks.map((q,i)=>`<div><span class="eyebrow">${esc(q.symbol)}</span><label class="field">公司名称<input data-company="${i}" data-key="name" value="${esc(q.name)}" maxlength="20" required></label><label class="field">所属行业<input data-company="${i}" data-key="sector" value="${esc(q.sector)}" maxlength="20"></label><label class="field">公司介绍<textarea data-company="${i}" data-key="description" maxlength="200" rows="2">${esc(q.description)}</textarea></label></div>`).join('')}</div></details></fieldset><div class="editor-save"><p data-draft-status>${draftDirty?'有未保存修改':'与云端版本一致'}</p><div><button type="button" class="button ghost" id="reset-draft">恢复云端版本</button><button type="submit" class="button" ${locked?'disabled':''}>保存活动剧本</button></div></div><p class="form-error" id="scenario-error" role="alert"></p></form><details class="advanced-editor"><summary>导入导出与高级 JSON 编辑</summary><div class="host-tools"><button class="button ghost small" id="download-scenario">下载剧本 JSON</button><label class="button ghost small" for="import-scenario">导入剧本<input id="import-scenario" type="file" accept="application/json,.json" hidden ${locked?'disabled':''}></label></div><label class="field">JSON 内容<textarea id="scenario-editor" class="scenario-editor" spellcheck="false" ${locked?'readonly':''}>${esc(jsonDraft??JSON.stringify(s,null,2))}</textarea></label><button class="button secondary small" id="apply-json" ${locked?'disabled':''}>应用到编辑器</button><p class="form-error" id="json-error" role="alert"></p></details></section>`;
+  return `<section class="card scenario-card"><div class="editor-heading"><div><h2>活动剧本</h2><p class="subtitle">选择逐轮推进或自动赛程；编辑消息、预期价格与小幅不确定性。未来行情仅主持人可见。</p></div><div class="host-tools"><button class="button ghost small" id="load-template" ${locked?'disabled':''}>载入 10 股 / 12 轮示例</button><button class="button ghost small" data-preview>本机预演</button></div></div>${locked?'<div class="host-notice">比赛已开始，剧本保持锁定。仍可查看、下载和预演。</div>':''}<form id="scenario-form"><fieldset class="editor-fieldset"><div class="scenario-settings"><label class="field">活动名称<input data-config="name" value="${esc(s.name)}" maxlength="60" required></label><label class="field">运行方式<select data-config="mode"><option value="manual" ${s.mode==='manual'?'selected':''}>逐轮推进 · 推荐</option><option value="auto" ${s.mode==='auto'?'selected':''}>按时间自动推进</option></select></label><label class="field">价格不确定性（±%）<input data-config="uncertaintyBps" type="number" min="0" max="5" step="0.1" value="${(s.uncertaintyBps||0)/100}"><small>开赛时生成一份共享报价；0 表示固定剧本。</small></label></div><div class="event-editor"><div class="event-sidebar"><div class="event-list" role="group" aria-label="事件列表">${s.rounds.map((item,i)=>`<button type="button" data-event="${i}" class="${i===editorRound?'selected':''}"><span class="event-index">${i+1}</span><span>${esc(item.title)}<small>${durationLabel(item.durationSeconds)}${item.pauseAfter?' · 讲解':''}</small></span></button>`).join('')}</div><button type="button" class="button ghost full small" id="add-event" ${s.rounds.length>=20?'disabled':''}>＋ 添加事件</button></div><div class="event-fields"><div class="event-heading"><span class="eyebrow">第 ${editorRound+1} 轮${editorRound===0?' · 开盘设置':''}</span><button type="button" class="text-button danger-text" id="remove-event" ${s.rounds.length<=2?'disabled':''}>移除此轮</button></div><label class="field">事件标题<input data-round="title" value="${esc(r.title)}" maxlength="40" required></label><label class="field">发布给参与者的新闻<textarea data-round="news" rows="3" maxlength="600">${esc(r.news)}</textarea></label><div class="timing-fields"><label class="field">交易时间（分钟）<input data-round="durationSeconds" type="number" value="${r.durationSeconds/60}" min="0.25" max="120" step="any" required></label><label class="field">阅读时间（秒）<input data-round="briefingSeconds" type="number" value="${r.briefingSeconds}" min="0" max="120" step="1" required ${editorRound===0?'disabled':''}></label></div><label class="field">消息发布顺序<select data-round="newsTiming"><option value="before" ${r.newsTiming==='before'?'selected':''}>新闻先行，阅读后更新报价</option><option value="together" ${r.newsTiming==='together'?'selected':''}>新闻与报价同步发布</option></select></label><div class="section-heading"><h3>${editorRound?'设置相对上一轮的涨跌':'设置开盘价格'}</h3></div><p class="editor-hint">${editorRound?'输入涨跌百分比，自动预览新价格。调整本轮不会改变其他轮次已设定的价格。':'以人民币元填写。初始资金为每人 100,000 元。'}</p><div class="price-editor">${s.stocks.map((q,i)=>{const previous=editorRound?s.rounds[editorRound-1].prices[i]:r.prices[i];return `<label class="price-edit-row"><span>${esc(q.name)}<small>${esc(q.symbol)}</small></span><span class="price-input"><input data-price="${i}" type="number" step="any" ${editorRound?'min="-99" max="1000"':'min="0.01" max="100000"'} value="${editorRound?Number(((r.prices[i]/previous-1)*100).toFixed(2)):r.prices[i]/100}" required><small>${editorRound?'%':'元'}</small></span><strong data-price-preview="${i}">¥${money(r.prices[i])}</strong></label>`;}).join('')}</div><label class="field teacher-field">教学备注 · 仅主持人可见<textarea data-round="notes" rows="2" maxlength="600" placeholder="例如：讨论分散持仓，以及盈利与风险之间的关系。">${esc(r.notes)}</textarea></label></div></div><details class="stock-editor"><summary>股票资料</summary><div class="stock-form-grid">${s.stocks.map((q,i)=>`<div><span class="eyebrow">${esc(q.symbol)}</span><label class="field">公司名称<input data-company="${i}" data-key="name" value="${esc(q.name)}" maxlength="20" required></label><label class="field">所属行业<input data-company="${i}" data-key="sector" value="${esc(q.sector)}" maxlength="20"></label><label class="field">公司介绍<textarea data-company="${i}" data-key="description" maxlength="200" rows="2">${esc(q.description)}</textarea></label></div>`).join('')}</div></details></fieldset><div class="editor-save"><p data-draft-status>${draftDirty?'有未保存修改':'与云端版本一致'}</p><div><button type="button" class="button ghost" id="reset-draft">恢复云端版本</button><button type="submit" class="button" ${locked?'disabled':''}>保存活动剧本</button></div></div><p class="form-error" id="scenario-error" role="alert"></p></form><details class="advanced-editor"><summary>导入导出与高级 JSON 编辑</summary><div class="host-tools"><button class="button ghost small" id="download-scenario">下载剧本 JSON</button><label class="button ghost small" for="import-scenario">导入剧本<input id="import-scenario" type="file" accept="application/json,.json" hidden ${locked?'disabled':''}></label></div><label class="field">JSON 内容<textarea id="scenario-editor" class="scenario-editor" spellcheck="false" ${locked?'readonly':''}>${esc(jsonDraft??JSON.stringify(s,null,2))}</textarea></label><button class="button secondary small" id="apply-json" ${locked?'disabled':''}>应用到编辑器</button><p class="form-error" id="json-error" role="alert"></p></details></section>`;
 }
 function hostView() {
   if(!host)return `<section class="card host-login"><div class="host-icon">${icon('settings')}</div><h1>主持人控制台</h1><p class="subtitle">提前编排活动，现场一键运行；随时暂停，留出讨论时间。</p><form id="host-login" class="form-stack"><label class="field" for="host-password">主持人密码<input id="host-password" type="password" required autocomplete="current-password" maxlength="200"></label><p class="form-error" id="host-error" role="alert"></p><button class="button full">验证并进入</button></form></section>`;
@@ -187,7 +186,7 @@ function previewDialog() {
   let index=0,playing=false;
   function paint(){
     const r=s.rounds[index];
-    openDialog(`${dialogHead('剧本预演')}<p class="dialog-description">本机预演不提交交易，也不改变正式比赛或参与者账户。${draftDirty?'当前预演的是未保存草稿。':''}</p><div class="preview-event"><span class="eyebrow">第 ${index+1} / ${s.rounds.length} 轮 · ${durationLabel(r.durationSeconds)}</span><h3>${esc(r.title)}</h3><p>${esc(r.news)}</p></div><div class="preview-prices">${s.stocks.map((q,i)=>{const prev=s.rounds[Math.max(0,index-1)].prices[i],change=(r.prices[i]-prev)/prev;return `<div><span>${esc(q.name)}</span><strong>¥${money(r.prices[i])}</strong><small class="${tone(change)}">${percent(change)}</small></div>`;}).join('')}</div>${r.notes?`<div class="teacher-note"><strong>教学提示</strong><p>${esc(r.notes)}</p></div>`:''}<div class="preview-status">${r.pauseAfter?'本轮结束后进入讲解停点。':'按赛程自动进入下一阶段。'}</div><div class="modal-actions"><button class="button ghost" id="preview-prev" ${index===0?'disabled':''}>上一轮</button><button class="button secondary" id="preview-play">${playing?'暂停预演':'自动预演'}</button><button class="button" id="preview-next" ${index===s.rounds.length-1?'disabled':''}>下一轮</button></div>`,true);
+    openDialog(`${dialogHead('剧本预演')}<p class="dialog-description">预演展示计划价格；开启不确定性后，正式报价可能有小幅差异。本机预演不改变正式比赛。${draftDirty?'当前预演的是未保存草稿。':''}</p><div class="preview-event"><span class="eyebrow">第 ${index+1} / ${s.rounds.length} 轮 · ${durationLabel(r.durationSeconds)}</span><h3>${esc(r.title)}</h3><p>${esc(r.news)}</p></div><div class="preview-prices">${s.stocks.map((q,i)=>{const prev=s.rounds[Math.max(0,index-1)].prices[i],change=(r.prices[i]-prev)/prev;return `<div><span>${esc(q.name)}</span><strong>¥${money(r.prices[i])}</strong><small class="${tone(change)}">${percent(change)}</small></div>`;}).join('')}</div>${r.notes?`<div class="teacher-note"><strong>教学提示</strong><p>${esc(r.notes)}</p></div>`:''}<div class="preview-status">${s.mode==='manual'?'准备好后由主持人发布下一轮。':'按设定时间推进，也可随时停止自动推进。'}</div><div class="modal-actions"><button class="button ghost" id="preview-prev" ${index===0?'disabled':''}>上一轮</button><button class="button secondary" id="preview-play">${playing?'暂停预演':'自动预演'}</button><button class="button" id="preview-next" ${index===s.rounds.length-1?'disabled':''}>下一轮</button></div>`,true);
     $('#preview-prev').onclick=()=>{index--;paint();};
     $('#preview-next').onclick=()=>{index++;paint();};
     $('#preview-play').onclick=()=>{playing=!playing;paint();};
@@ -212,16 +211,22 @@ function render(force = false) {
   const editing=currentView===lastView && main.contains(document.activeElement) && ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName);
   const critical=currentView!=='admin' && renderedVersion!==state.version;
   const focusId=editing&&critical?document.activeElement.id:null;
-  if(!force&&editing&&!critical){deferredRender=true;return;}
-  deferredRender=false;
+  // Keyed updates preserve active fields and scroll positions.
   const changed = currentView !== lastView;
   lastView = currentView;
   document.body.classList.toggle("screen-mode",currentView==="screen");
   document.querySelectorAll("[data-nav]").forEach(el=>{el.classList.toggle("active",el.dataset.nav===currentView);if(el.dataset.nav===currentView)el.setAttribute("aria-current","page");else el.removeAttribute("aria-current");});
   $("#contest-name").textContent = state.name;
   $("#account-button").textContent = player ? player.nickname : "参与码登录";
-  main.innerHTML = ({market:renderMarket,portfolio,ranking,admin:hostView,screen})[currentView]();
-  if (changed) { main.classList.remove("fade-in"); void main.offsetWidth; main.classList.add("fade-in"); }
+  const scene=currentView+'/'+(currentView==='admin'?hostTab+'/'+(hostTab==='scenario'?editorRound:''):currentView==='market'?selected+'/'+side+'/'+chartMode:'');
+  const panel=changed?null:currentView==='admin'?(renderedScene.startsWith('admin/'+hostTab+'/')?'.event-fields':'.host-grid,.scenario-card'):'.quote-detail';
+  StockUI.update(main,({market:renderMarket,portfolio,ranking,admin:hostView,screen})[currentView](),{enter:scene!==renderedScene,panel});
+  if(currentView==='market'&&(renderedQuoteRound!==state.quoteRound||scene!==renderedScene)){
+    const line=main.querySelector('.chart path[stroke]');
+    if(line){const length=line.getTotalLength();StockUI.animate(line,[{strokeDasharray:String(length),strokeDashoffset:length},{strokeDasharray:String(length),strokeDashoffset:0}],380);}
+  }
+  renderedScene=scene;renderedQuoteRound=state.quoteRound;
+  document.body.classList.toggle("admin-mode",currentView==="admin");
   if (currentView==="market") updateEstimate();
   renderedVersion=state.version;
   bindView();
@@ -241,7 +246,7 @@ async function refresh(force = false) {
       connection("同步失败");
       if (!state) main.innerHTML=`<section class="card error-panel"><h1>暂时未能连接交易大厅</h1><p>${esc(e.message)}</p><button class="button" id="retry-load">重新连接</button></section>`;
       else toast(e.message || "网络暂时不可用，正在尝试重连。");
-      $("#retry-load")?.addEventListener("click",()=>refresh(true));
+      on("#retry-load","click",()=>refresh(true));
     } finally {refreshPromise=null;if(refreshAgain){refreshAgain=false;scheduleRefresh();}}
   })();
   return refreshPromise;
@@ -265,7 +270,7 @@ document.addEventListener("visibilitychange",()=>{if(document.visibilityState===
 window.addEventListener("online",resumeSync);
 window.addEventListener("hashchange",async()=>{if(view()==="admin")await refresh(true);else render(true);window.scrollTo({top:0});});
 
-function openDialog(html,wide=false) { dialog.classList.toggle("wide-dialog",wide); $("#dialog-content").innerHTML=html; if(!dialog.open)dialog.showModal(); $("#close-dialog")?.addEventListener("click",closeDialog); }
+function openDialog(html,wide=false) { dialog.classList.toggle("wide-dialog",wide); $("#dialog-content").innerHTML=html; if(!dialog.open){dialog.showModal();StockUI.animate(dialog,[{opacity:0,transform:"translateY(12px) scale(.985)"},{opacity:1,transform:"translateY(0) scale(1)"}],220);} on("#close-dialog","click",closeDialog); }
 function closeDialog() { if(orderInFlight || uncertainOrder)return; clearTimeout(previewTimer); dialog.close();pendingOrder=null; }
 dialog.addEventListener("cancel",e=>{if(orderInFlight || uncertainOrder)e.preventDefault();else {pendingOrder=null;clearTimeout(previewTimer);}});
 dialog.addEventListener("close",()=>{clearTimeout(previewTimer);});
@@ -305,31 +310,31 @@ function orderDialog() {
 }
 function download(filename,text,type="application/json") {const blob=new Blob([text],{type}),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function bindView() {
-  $("#jump-to-trade")?.addEventListener("click",()=>{$(".trade-card").scrollIntoView({behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth",block:"center"});});
+  on("#jump-to-trade","click",()=>{$(".trade-card").scrollIntoView({behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth",block:"center"});});
   bindQuoteRows();
-  $("#quote-search")?.addEventListener("input",e=>{quoteSearch=e.target.value;$("#quote-rows").innerHTML=quoteRows();bindQuoteRows();});
+  on("#quote-search","input",e=>{quoteSearch=e.target.value;StockUI.update($("#quote-rows"),quoteRows());bindQuoteRows();});
   main.querySelectorAll("[data-sort]").forEach(el=>el.onclick=()=>{const key=el.dataset.sort;quoteDirection=quoteSort===key?-quoteDirection:-1;quoteSort=key;render(true);});
   main.querySelectorAll("[data-chart]").forEach(el=>el.onclick=()=>{chartMode=el.dataset.chart;render(true);});
   main.querySelectorAll("[data-point]").forEach(el=>{
     const show=()=>{const point=stock().history[Number(el.dataset.point)];$("#chart-readout").textContent=`第 ${point.round} 轮 · ${money(point.price)} 元`;};
-    const clear=()=>{$("#chart-readout").textContent=`第 ${state.round} 轮 · ${money(stock().price)} 元`;};
-    el.addEventListener("pointerenter",show);el.addEventListener("focus",show);el.addEventListener("pointerleave",clear);el.addEventListener("blur",clear);
+    const clear=()=>{$("#chart-readout").textContent=`第 ${state.quoteRound??state.round} 轮 · ${money(stock().price)} 元`;};
+    bind(el,"pointerenter",show);bind(el,"focus",show);bind(el,"pointerleave",clear);bind(el,"blur",clear);
   });
   main.querySelectorAll("[data-side]").forEach(el=>el.onclick=()=>{side=el.dataset.side;render(true);});
-  $("#quantity")?.addEventListener("input",e=>{quantity=Number(e.target.value);updateEstimate();});
+  on("#quantity","input",e=>{quantity=Number(e.target.value);updateEstimate();});
   main.querySelectorAll("[data-fraction]").forEach(el=>el.onclick=()=>{
     if(!player){joinDialog();return;}
     const q=stock(),max=side==="buy"?maxBuyQuantity(q.price,player.cash):Math.min(1000000,position().quantity);
     quantity=Math.min(1000000,Math.floor(max*Number(el.dataset.fraction)));render(true);
   });
-  $("#order-button")?.addEventListener("click",orderDialog);
+  on("#order-button","click",orderDialog);
   main.querySelectorAll('[data-action="join"]').forEach(el=>el.onclick=joinDialog);
   main.querySelectorAll("[data-sell]").forEach(el=>el.onclick=()=>{selected=el.dataset.sell;side="sell";quantity=Math.min(position(selected).quantity,100);location.hash="market";});
-  $("#host-login")?.addEventListener("submit",async e=>{e.preventDefault();const button=e.target.querySelector("button");button.disabled=true;try{await api("admin/login",{password:$("#host-password").value});await refresh(true);}catch(err){$("#host-error").textContent=err.message;}finally{button.disabled=false;}});
-  $("#host-logout")?.addEventListener("click",async()=>{try{await api("logout?role=admin",{});host=null;scenarioDraft=null;draftDirty=false;jsonDraft=null;newCodes=[];render(true);}catch(e){toast(e.message);}});
+  on("#host-login","submit",async e=>{e.preventDefault();const button=e.target.querySelector("button");button.disabled=true;try{await api("admin/login",{password:$("#host-password").value});await refresh(true);}catch(err){$("#host-error").textContent=err.message;}finally{button.disabled=false;}});
+  on("#host-logout","click",async()=>{try{await api("logout?role=admin",{});host=null;scenarioDraft=null;draftDirty=false;jsonDraft=null;newCodes=[];render(true);}catch(e){toast(e.message);}});
   main.querySelectorAll("[data-control]").forEach(el=>el.onclick=()=>controlDialog(el.dataset.control));
-  $("#create-codes")?.addEventListener("submit",async e=>{e.preventDefault();const b=e.target.querySelector("button");b.disabled=true;try{newCodes=(await api("admin/participants",{count:Number($("#code-count").value)})).codes;await refresh(true);toast("参与码已生成，请下载保存。");}catch(err){toast(err.message);}finally{b.disabled=false;}});
-  $("#download-codes")?.addEventListener("click",()=>download("参与码.csv","\ufeff序号,参与码\r\n"+newCodes.map((c,i)=>`${i+1},${c.code.match(/.{1,4}/g).join("-")}`).join("\r\n"),"text/csv;charset=utf-8"));
+  on("#create-codes","submit",async e=>{e.preventDefault();const b=e.target.querySelector("button");b.disabled=true;try{newCodes=(await api("admin/participants",{count:Number($("#code-count").value)})).codes;await refresh(true);toast("参与码已生成，请下载保存。");}catch(err){toast(err.message);}finally{b.disabled=false;}});
+  on("#download-codes","click",()=>download("参与码.csv","\ufeff序号,参与码\r\n"+newCodes.map((c,i)=>`${i+1},${c.code.match(/.{1,4}/g).join("-")}`).join("\r\n"),"text/csv;charset=utf-8"));
   bindHostEditor();
 
 }
@@ -338,51 +343,56 @@ function parseScenario(text) {
   if(!value || typeof value.name!=='string' || !Array.isArray(value.stocks) || value.stocks.length<2 || value.stocks.length>12 || !Array.isArray(value.rounds) || value.rounds.length<2 || value.rounds.length>20)throw Error('剧本需要活动名称、2–12 只股票和 2–20 轮行情。');
   if(value.stocks.some(q=>!q||typeof q.name!=='string'||typeof q.symbol!=='string'||typeof q.description!=='string'||typeof q.sector!=='string'))throw Error('股票资料不完整，请检查名称、代码、行业和介绍。');
   if(value.rounds.some(r=>!r||typeof r.title!=='string'||typeof r.news!=='string'||!Array.isArray(r.prices)||r.prices.length!==value.stocks.length||r.prices.some(p=>!Number.isSafeInteger(p)||p<1||p>10000000)))throw Error('每轮需要标题、新闻和每只股票的价格；JSON 中的价格使用整数分。');
-  return {...value,mode:value.mode??'manual',rounds:value.rounds.map(r=>({...r,durationSeconds:r.durationSeconds??180,briefingSeconds:r.briefingSeconds??15,pauseAfter:r.pauseAfter??false,notes:r.notes??''}))};
+  return {...value,mode:value.mode??'manual',uncertaintyBps:value.uncertaintyBps??0,rounds:value.rounds.map(r=>({...r,durationSeconds:r.durationSeconds??180,briefingSeconds:r.briefingSeconds??15,newsTiming:r.newsTiming??'together',pauseAfter:r.pauseAfter??false,notes:r.notes??''}))};
 }
 function bindHostEditor() {
+  on('#load-template','click',()=>{
+    openDialog(`${dialogHead('载入新的教学示例？')}<p class="dialog-description">将替换当前编辑器草稿，保存后才会更新正式活动。需要保留原剧本时请先下载。</p><div class="modal-actions"><button class="button ghost" id="cancel-template">取消</button><button class="button" id="confirm-template">载入示例</button></div>`);
+    $('#cancel-template').onclick=closeDialog;
+    $('#confirm-template').onclick=async e=>{e.target.disabled=true;try{const value=await api('admin/template');draft();scenarioDraft=value;editorRound=0;jsonDraft=null;markDraft();dialog.close();render(true);}catch(err){toast(err.message);e.target.disabled=false;}};
+  });
   main.querySelectorAll('[data-host-tab]').forEach(el=>el.onclick=()=>{hostTab=el.dataset.hostTab;render(true);});
   main.querySelectorAll('[data-preview]').forEach(el=>el.onclick=previewDialog);
   main.querySelectorAll('[data-event]').forEach(el=>el.onclick=()=>{editorRound=Number(el.dataset.event);render(true);});
   if(state.phase!=='waiting') {
     main.querySelectorAll('.editor-fieldset input,.editor-fieldset textarea,.editor-fieldset select,#add-event,#remove-event').forEach(el=>{el.disabled=true;});
   }
-  main.querySelectorAll('[data-config]').forEach(el=>el.addEventListener('input',()=>{draft()[el.dataset.config]=el.value;markDraft();}));
-  main.querySelectorAll('[data-round]').forEach(el=>el.addEventListener('input',()=>{
+  main.querySelectorAll('[data-config]').forEach(el=>bind(el,'input',()=>{draft()[el.dataset.config]=el.dataset.config==='uncertaintyBps'?Math.round(Number(el.value)*100):el.value;markDraft();}));
+  main.querySelectorAll('[data-round]').forEach(el=>bind(el,'input',()=>{
     const key=el.dataset.round;
     draft().rounds[editorRound][key]=el.type==='checkbox'?el.checked:key==='durationSeconds'?Math.round(Number(el.value)*60):key==='briefingSeconds'?Number(el.value):el.value;
     markDraft();
   }));
-  main.querySelectorAll('[data-company]').forEach(el=>el.addEventListener('input',()=>{draft().stocks[Number(el.dataset.company)][el.dataset.key]=el.value;markDraft();}));
-  main.querySelectorAll('[data-price]').forEach(el=>el.addEventListener('input',()=>{
+  main.querySelectorAll('[data-company]').forEach(el=>bind(el,'input',()=>{draft().stocks[Number(el.dataset.company)][el.dataset.key]=el.value;markDraft();}));
+  main.querySelectorAll('[data-price]').forEach(el=>bind(el,'input',()=>{
     const s=draft(),i=Number(el.dataset.price),value=Number(el.value);
     const price=Math.round(editorRound?s.rounds[editorRound-1].prices[i]*(1+value/100):value*100);
     s.rounds[editorRound].prices[i]=price;
     $(`[data-price-preview="${i}"]`).textContent=Number.isSafeInteger(price)&&price>0?`¥${money(price)}`:'请检查价格';
     markDraft();
   }));
-  $('#add-event')?.addEventListener('click',()=>{
+  on('#add-event','click',()=>{
     const s=draft();if(s.rounds.length>=20)return;
-    s.rounds.push({title:'新事件',news:'',prices:[...s.rounds.at(-1).prices],durationSeconds:180,briefingSeconds:15,pauseAfter:false,notes:''});
+    s.rounds.push({title:'新事件',news:'',prices:[...s.rounds.at(-1).prices],durationSeconds:180,briefingSeconds:15,newsTiming:'before',pauseAfter:false,notes:''});
     editorRound=s.rounds.length-1;markDraft();render(true);
   });
-  $('#remove-event')?.addEventListener('click',()=>{const s=draft();if(s.rounds.length<=2)return;s.rounds.splice(editorRound,1);editorRound=Math.min(editorRound,s.rounds.length-1);markDraft();render(true);});
-  $('#download-scenario')?.addEventListener('click',()=>download('活动剧本.json',JSON.stringify(draftDirty?draft():host.scenario,null,2)));
-  $('#scenario-editor')?.addEventListener('input',e=>{jsonDraft=e.target.value;markDraft();});
-  $('#apply-json')?.addEventListener('click',()=>{
+  on('#remove-event','click',()=>{const s=draft();if(s.rounds.length<=2)return;s.rounds.splice(editorRound,1);editorRound=Math.min(editorRound,s.rounds.length-1);markDraft();render(true);});
+  on('#download-scenario','click',()=>download('活动剧本.json',JSON.stringify(draftDirty?draft():host.scenario,null,2)));
+  on('#scenario-editor','input',e=>{jsonDraft=e.target.value;markDraft();});
+  on('#apply-json','click',()=>{
     try{scenarioDraft=parseScenario($('#scenario-editor').value);jsonDraft=null;markDraft();editorRound=0;render(true);toast('已载入编辑器，请检查并保存。');}catch(e){$('#json-error').textContent=e.message;}
   });
-  $('#import-scenario')?.addEventListener('change',async e=>{
+  on('#import-scenario','change',async e=>{
     const file=e.target.files[0];if(!file)return;
     try{if(file.size>60000)throw Error('剧本请保持在 60 KB 以内。');const next=parseScenario(await file.text());scenarioDraft=next;jsonDraft=null;editorRound=0;markDraft();render(true);toast('已导入草稿，保存后才会更新正式活动。');}catch(err){$('#json-error').textContent=err.message;}
   });
-  $('#scenario-form')?.addEventListener('submit',async e=>{
+  on('#scenario-form','submit',async e=>{
     e.preventDefault();const button=e.target.querySelector('button[type="submit"]');button.disabled=true;
     try{if(jsonDraft!=null)throw Error('高级 JSON 还有未应用的修改，请先点击“应用到编辑器”。');await api('admin/scenario',{scenario:draft(),version:draftVersion});draftDirty=false;scenarioDraft=null;await refresh(true);toast('剧本已保存，可以预演或开始比赛。');}
     catch(err){$('#scenario-error').textContent=err.message+(err.status===409?' 草稿已保留，可先下载备份，再恢复云端版本。':'');}
     finally{if(button.isConnected)button.disabled=false;}
   });
-  $('#reset-draft')?.addEventListener('click',()=>{
+  on('#reset-draft','click',()=>{
     openDialog(`${dialogHead('恢复云端版本？')}<p class="dialog-description">将放弃当前未保存的修改。需要保留时，可先下载剧本。</p><p class="form-error" id="reset-error" role="alert"></p><div class="modal-actions"><button class="button ghost" id="cancel-reset">取消</button><button class="button" id="confirm-reset">恢复云端版本</button></div>`);
     $('#cancel-reset').onclick=closeDialog;
     $('#confirm-reset').onclick=async e=>{e.target.disabled=true;try{host=await api('admin/state');draftDirty=false;scenarioDraft=null;jsonDraft=null;dialog.close();await refresh(true);}catch(err){$('#reset-error').textContent=err.message;e.target.disabled=false;}};
@@ -390,7 +400,7 @@ function bindHostEditor() {
 }
 function bindQuoteRows(){main.querySelectorAll("[data-stock]").forEach(el=>el.onclick=()=>{selected=el.dataset.stock;quantity=100;render(true);});}
 function controlDialog(action) {
-  const messages={start:['开始比赛？',state.timing.automatic?'按已保存剧本自动发布资讯、切换交易阶段并收盘。你可以随时暂停讲解。':'开放第一轮交易，由你手动推进后续行情。'],pause:['暂停讲解？','所有交易暂停，自动赛程计时冻结。继续后从剩余时间运行。'],resume:['继续比赛？',state.timing.discussion?'结束本轮讲解，按剧本进入下一阶段。':'恢复暂停前的阶段和剩余时间。'],next:['发布下一轮行情？','同时发布新资讯和报价，保持暂停。准备好后再继续比赛。'],end:['结束本次比赛？','此操作不可撤销。停止交易，并按当前报价结算所有参与者的资产。'],advance:['提前推进当前阶段？','立即完成当前阶段，后续赛程从现在顺延。这可能发布新行情或结束比赛。'],extend:['延长本阶段 1 分钟？','增加当前阶段的剩余时间，后续赛程相应顺延。']};
+  const messages={start:['开始比赛？',state.timing.automatic?'开始计时并自动推进。停止自动推进后仍可正常交易。':'开放首轮交易。之后由你点击“发布下一轮”，不需要单独暂停讲解。'],next:['发布下一轮消息？','先发布新闻并进入短暂阅读期，再统一更新报价、开放交易。'],advance:['立即开放交易？','结束本轮阅读窗口，统一公布本轮成交报价。'],hold:['停止自动推进？','停留在当前轮次，交易照常进行。你可以讲解、手动发布下一轮，或恢复计时。'],continue:['恢复自动推进？','从保留的剩余时间继续计时，参与者交易不受影响。'],extend:['本轮延长 1 分钟？','增加当前轮次的剩余时间。'],pause:['停止交易？','暂时关闭所有参与者的成交。'],resume:['恢复交易？','恢复当前轮次的交易。'],end:['结束本次比赛？','不可撤销。按当前已发布报价结算所有账户。']};
   const [title,text]=messages[action],version=state.version;
   openDialog(`${dialogHead(title)}<p class="dialog-description">${text}</p><p class="form-error" id="control-error" role="alert"></p><div class="modal-actions"><button class="button ghost" id="cancel-control">取消</button><button class="button ${action==="end"?"danger":""}" id="confirm-control">确认</button></div>`);
   $("#cancel-control").onclick=()=>dialog.close();

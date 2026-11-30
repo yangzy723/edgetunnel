@@ -176,7 +176,7 @@ test('stock page, assets and D1 routes join both builds without changing host ro
     const unavailable = await worker.fetch(new Request('https://example.test/stock/api/state'),{},{});
     assert.equal(unavailable.status,503);
     assert.match((await unavailable.json()).error,/STOCK_DB/);
-    for (const asset of ['app.js','styles.css','icon.svg']) {
+    for (const asset of ['app.js','motion.js','styles.css','icon.svg']) {
       const source = await readFile(join(out,'stock',asset),'utf8');
       const request = new Request('https://example.test/stock/'+asset);
       const response = await worker.fetch(request,{ASSETS:{fetch:async received=>{assert.equal(received,request);return new Response(source);}}},{});

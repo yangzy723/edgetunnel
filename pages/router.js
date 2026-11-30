@@ -25,7 +25,7 @@ export async function handleAppRoutes(request, env) {
   if (pathname === '/eat/api/meals') return eatMealsAPI(request, env);
   if (pathname.startsWith('/draw/api/')) return drawAPI(request, env);
   if (pathname.startsWith('/stock/api/')) return stockAPI(request, env);
-  if (['/stock/app.js','/stock/styles.css','/stock/icon.svg'].includes(pathname) &&
+  if (['/stock/app.js','/stock/motion.js','/stock/styles.css','/stock/icon.svg'].includes(pathname) &&
     ['GET','HEAD'].includes(request.method)) return env.ASSETS?.fetch(request) ?? new Response('Not found',{status:404});
   const isDraw = pathname === '/draw' || pathname === '/draw/';
   const isStock = pathname === '/stock' || pathname === '/stock/';

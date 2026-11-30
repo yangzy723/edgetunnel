@@ -11,7 +11,7 @@ def order(state, quantity=10, **changes):
 with server() as base:
     public, host, a, b = [Client(base) for _ in range(4)]
     state = public.call("state")
-    assert state["phase"] == "waiting" and len(state["stocks"]) == 6
+    assert state["phase"] == "waiting" and len(state["stocks"]) == 10
     assert "scenario" not in state and len(state["news"]) == 1
     assert len(state["stocks"][0]["history"]) == 1
     assert public.call("me") is None
@@ -29,7 +29,7 @@ with server() as base:
     host.call("admin/scenario", {"scenario": {}, "version": state["version"]}, status=400)
     state = host.call("admin/control", {"action": "start", "version": state["version"]})
     host.call("admin/scenario", {"scenario": host_state["scenario"], "version": state["version"]}, status=409)
-    host.call("admin/control", {"action": "next", "version": state["version"]}, status=409)
+    host.call("admin/control", {"action": "resume", "version": state["version"]}, status=409)
     a.call("trade", order(state, 1000000), status=400)
     a.call("trade", {**order(state), "quantity": 1.5}, status=400)
     a.call("trade", {**order(state), "side": "sell"}, status=400)

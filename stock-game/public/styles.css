@@ -23,3 +23,13 @@ button,input,textarea,select{font:inherit}select{color:inherit}.card{border-radi
 @media(max-width:360px){.price-edit-row{grid-template-columns:minmax(0,1fr) 85px 75px;gap:6px}.price-input input{padding-left:6px}.price-editor{padding-inline:9px}.account-metric{padding:13px}.account-metric strong{font-size:21px}.host-tabs{gap:15px}.host-tabs button{font-size:12px}.timeline-item{padding:11px 10px}.scenario-card{padding:17px 12px}.host-card{padding:17px}.mobile-brand{font-size:16px}.top-actions{gap:7px}}
 
 .host-grid{align-items:start}
+
+/* Motion follows user actions and real quote changes, never a continuous loop. */
+.button,.text-button,.side-tab,.quote-row,.host-tabs button,.event-list button{transition:background-color .18s ease,border-color .18s ease,color .18s ease,transform .16s ease,box-shadow .18s ease}
+.button:active:not(:disabled),.side-tab:active,.event-list button:active{transform:scale(.985)}
+.host-tabs button:hover{color:var(--blue)}.host-tabs button.active{background:#edf3fb66}.event-list button.selected{box-shadow:inset 3px 0 #527cae}
+.host-explanation{font-size:13px;line-height:1.9;color:#7b889b;margin:18px 0}.scenario-settings{grid-template-columns:1.2fr 1fr 1fr}.scenario-settings small{font-size:11px;line-height:1.7;color:#8491a2;font-weight:400}
+.quote-row{content-visibility:visible}.watchlist-panel #quote-rows{max-height:620px;overflow:auto;overscroll-behavior:contain}.event-list{scroll-behavior:smooth;overscroll-behavior:contain}
+.admin-mode .mobile-nav{display:none}.admin-mode footer{padding-bottom:25px}
+@media(max-width:850px){.scenario-settings{grid-template-columns:1fr}.editor-heading .host-tools{margin-top:14px}.host-tabs button{padding-inline:4px}}
+@media(max-width:650px){.watchlist-panel #quote-rows{max-height:310px}.quick-actions button{min-height:44px}.mobile-trade-jump{min-height:40px}.scenario-settings small{font-size:11px}.host-explanation{font-size:12px}.editor-heading .host-tools .button{font-size:12px}}
