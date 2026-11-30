@@ -29,6 +29,7 @@ with server() as base, sync_playwright() as p:
     out.mkdir(exist_ok=True)
     saved = None
     for width, height in [(320,568), (360,740), (390,844), (430,932), (844,390)]:
+        print('Checking touch viewport: %s x %s' % (width, height), flush=True)
         context = browser.new_context(viewport={'width':width,'height':height}, is_mobile=True,
             has_touch=True, reduced_motion='no-preference', storage_state=saved)
         page = context.new_page()
@@ -104,8 +105,8 @@ with server() as base, sync_playwright() as p:
             }""")
             page.evaluate('refresh()')
             assert page.evaluate("stableInput===document.querySelector('#quantity') && repaints===0")
-        context.close()
     assert not errors, errors
+    # Release the isolated contexts together rather than reopening a sole context.
     browser.close()
     print('PASS: five touch viewports; stock/detail/trade navigation; 44px actions; short confirmation; '
           'buy/sell; readable holdings/history/ranking; unchanged sync without animation or input replacement')
