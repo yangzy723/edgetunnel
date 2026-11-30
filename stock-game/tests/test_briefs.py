@@ -12,7 +12,7 @@ with server() as base, sync_playwright() as p:
     browser=p.chromium.launch(executable_path=chrome,headless=True)
     admin=Client(base);admin.call('admin/login',{'password':PASSWORD})
     public=Client(base)
-    template=admin.call('admin/template')
+    template=admin.call('admin/state')['scenario']
     assert len(template['stocks'])==12 and len(template['rounds'])==20
     original=public.call('state')
     assert len(original['news'][0]['bulletins'])==3

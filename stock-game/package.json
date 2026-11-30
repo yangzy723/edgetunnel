@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "wrangler dev --ip 127.0.0.1 --port 8790",
     "check": "node --check src/worker.js && node --check src/api.js && node --check src/scenario.js && node --check src/demo-scenario.js && node --check src/timeline.js && node --check public/app.js && node --check public/motion.js",
-    "test": "node --test tests/test_timeline.mjs tests/test_scenario.mjs && python3 tests/test_api.py && python3 tests/test_automation.py",
+    "test": "node --test tests/test_timeline.mjs tests/test_scenario.mjs tests/test_defaults.mjs && python3 tests/test_api.py && python3 tests/test_automation.py",
     "test:browser": "python3 tests/test_browser.py && python3 tests/test_editor.py && python3 tests/test_motion.py && python3 tests/test_mobile.py && python3 tests/test_briefs.py"
   },
   "devDependencies": {

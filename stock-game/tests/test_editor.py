@@ -102,7 +102,7 @@ with server() as base, sync_playwright() as p:
     public.reload();public.locator('.phase-pill.ended').wait_for()
     assert 'PRIVATE-CLASSROOM-NOTE' not in public.locator('body').inner_text()
     public.locator('.mobile-nav [data-nav="portfolio"]').click()
-    expect(public.locator('.review-panel')).to_contain_text('回看本场决策')
+    expect(public.locator('.review-panel')).to_contain_text('交易回顾')
     expect(public.locator('.review-trades').first).to_contain_text('买入 英伟大 10 股')
     public.locator('.mobile-nav [data-nav="ranking"]').click()
     expect(public.get_by_role('heading',name='最终排名')).to_be_visible()

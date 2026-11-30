@@ -40,7 +40,11 @@ async function body(request) {
 }
 
 const initialized = new WeakMap();
+// Bump only when intentionally replacing the development competition's defaults.
+// The persisted generation prevents polling, cold starts and older deployments from resetting it again.
+const DEFAULT_GENERATION = 1;
 const schema = [
+  `CREATE TABLE IF NOT EXISTS stock_defaults (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS stock_settings (id INTEGER PRIMARY KEY CHECK(id=1), scenario TEXT NOT NULL, phase TEXT NOT NULL, round_index INTEGER NOT NULL, version INTEGER NOT NULL, revision INTEGER NOT NULL, operation_id TEXT)`,
   `CREATE TABLE IF NOT EXISTS stock_realization (id INTEGER PRIMARY KEY CHECK(id=1), prices TEXT)`,
   `CREATE TABLE IF NOT EXISTS stock_clock (id INTEGER PRIMARY KEY CHECK(id=1), deadline INTEGER, remaining INTEGER, resume_phase TEXT)`,
@@ -55,11 +59,15 @@ const schema = [
 async function database(binding) {
   if (!binding) fail("股票数据库尚未配置，请在当前 Pages 项目中绑定 D1 数据库，变量名为 STOCK_DB。",503);
   if (!initialized.has(binding)) {
+    const outdated = `NOT EXISTS(SELECT 1 FROM stock_defaults WHERE id=1 AND generation>=${DEFAULT_GENERATION})`;
     const ready=binding.batch([
       ...schema.map(sql=>binding.prepare(sql)),
+      ...["stock_trades","stock_positions","stock_sessions","stock_players","stock_audit","stock_settings","stock_clock","stock_realization"]
+        .map(table=>binding.prepare(`DELETE FROM ${table} WHERE ${outdated}`)),
       binding.prepare("INSERT OR IGNORE INTO stock_settings VALUES(1,?,'waiting',0,1,1,NULL)").bind(JSON.stringify(defaultScenario)),
       binding.prepare("INSERT OR IGNORE INTO stock_clock(id) VALUES(1)"),
-      binding.prepare("INSERT OR IGNORE INTO stock_realization(id) VALUES(1)")
+      binding.prepare("INSERT OR IGNORE INTO stock_realization(id) VALUES(1)"),
+      binding.prepare("INSERT INTO stock_defaults VALUES(1,?) ON CONFLICT(id) DO UPDATE SET generation=MAX(generation,excluded.generation)").bind(DEFAULT_GENERATION)
     ]);
     initialized.set(binding,ready);
     ready.catch(()=>initialized.delete(binding));
@@ -211,7 +219,6 @@ class StockService {
     }
     if(path.startsWith("/api/admin/")){
       await this.auth(request,"admin");
-      if(method==="GET"&&path==="/api/admin/template")return json(validateScenario(defaultScenario));
       if(method==="GET"&&path==="/api/admin/state"){
         const data=await this.db.batch([this.stmt(settingsSQL),this.stmt("SELECT id,nickname,joined FROM stock_players"),this.stmt("SELECT * FROM stock_audit ORDER BY id DESC LIMIT 30")]);
         return json({...settingsRow(data[0].results[0]),players:data[1].results,audit:data[2].results});

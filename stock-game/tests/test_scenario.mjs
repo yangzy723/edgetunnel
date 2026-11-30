@@ -5,7 +5,7 @@ import {defaultScenario,validateScenario} from '../src/scenario.js';
 test('cross-industry sample has readable daily briefs, linked companies and private research',()=>{
   const s=validateScenario(defaultScenario),appearances=new Map(s.stocks.map(q=>[q.symbol,0]));
   assert.equal(s.stocks.length,12);assert.equal(s.rounds.length,20);
-  assert.equal(s.uncertaintyBps,100);assert.match(s.notice,/教学处理/);
+  assert.equal(s.uncertaintyBps,100);assert.match(s.notice,/模拟行情/);
   for(const [i,r] of s.rounds.entries()){
     assert.equal(r.bulletins.length,3);
     assert.equal(r.briefingSeconds,i?40:0);
@@ -17,6 +17,8 @@ test('cross-industry sample has readable daily briefs, linked companies and priv
   assert.match(s.rounds[6].bulletins[0].text,/供电/);
   assert.match(s.rounds[12].bulletins[0].text,/承认婚内不忠/);
   assert.deepEqual(s.rounds.at(-1).prices,s.rounds.at(-2).prices);
+  const published={notice:s.notice,stocks:s.stocks,news:s.rounds.map(({title,news,bulletins})=>({title,news,bulletins}))};
+  assert.doesNotMatch(JSON.stringify(published),/课堂|教学|原型|故事线|先看预期|科技之外|参与者需要/);
   assert.ok(Buffer.byteLength(JSON.stringify(s,null,2))<60000,'The exported default must fit its own import limit');
 });
 
