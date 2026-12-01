@@ -60,14 +60,14 @@ test('existing development data is replaced by the default competition in one tr
   const sqlite = new DatabaseSync(':memory:');
   try {
     await competition(sqlite);
-    sqlite.exec("CREATE TABLE other_app(value TEXT); INSERT INTO other_app VALUES('untouched'); DROP TABLE stock_defaults");
+    sqlite.exec("CREATE TABLE other_app(value TEXT); INSERT INTO other_app VALUES('untouched'); UPDATE stock_defaults SET generation=generation-1");
     const fresh = client(binding(sqlite)), state = await fresh('state');
     assert.equal(state.name, defaultScenario.name);
     assert.equal(state.phase, 'waiting');
     assert.equal(state.round, 1); assert.equal(state.totalRounds, 20);
     assert.equal(state.stocks.length, 12); assert.deepEqual(state.ranking, []);
     assert.equal(await fresh('me'), null);
-    for (const table of ['stock_players','stock_sessions','stock_positions','stock_trades','stock_audit']) {
+    for (const table of ['stock_players','stock_sessions','stock_positions','stock_trades','stock_audit','stock_attempts']) {
       assert.equal(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0, table);
     }
     assert.equal(sqlite.prepare('SELECT prices FROM stock_realization').get().prices, null);

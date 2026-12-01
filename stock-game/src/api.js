@@ -42,7 +42,7 @@ async function body(request) {
 const initialized = new WeakMap();
 // Bump only when intentionally replacing the development competition's defaults.
 // The persisted generation prevents polling, cold starts and older deployments from resetting it again.
-const DEFAULT_GENERATION = 1;
+const DEFAULT_GENERATION = 2;
 const schema = [
   `CREATE TABLE IF NOT EXISTS stock_defaults (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS stock_settings (id INTEGER PRIMARY KEY CHECK(id=1), scenario TEXT NOT NULL, phase TEXT NOT NULL, round_index INTEGER NOT NULL, version INTEGER NOT NULL, revision INTEGER NOT NULL, operation_id TEXT)`,
@@ -62,7 +62,7 @@ async function database(binding) {
     const outdated = `NOT EXISTS(SELECT 1 FROM stock_defaults WHERE id=1 AND generation>=${DEFAULT_GENERATION})`;
     const ready=binding.batch([
       ...schema.map(sql=>binding.prepare(sql)),
-      ...["stock_trades","stock_positions","stock_sessions","stock_players","stock_audit","stock_settings","stock_clock","stock_realization"]
+      ...["stock_trades","stock_positions","stock_sessions","stock_players","stock_audit","stock_attempts","stock_settings","stock_clock","stock_realization"]
         .map(table=>binding.prepare(`DELETE FROM ${table} WHERE ${outdated}`)),
       binding.prepare("INSERT OR IGNORE INTO stock_settings VALUES(1,?,'waiting',0,1,1,NULL)").bind(JSON.stringify(defaultScenario)),
       binding.prepare("INSERT OR IGNORE INTO stock_clock(id) VALUES(1)"),
