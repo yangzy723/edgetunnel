@@ -4,11 +4,12 @@ const VISITOR_COOKIE = '__Host-draw_visitor';
 const ADMIN_COOKIE = '__Host-draw_admin';
 const cookieValue = (request,name) => (request.headers.get('Cookie') || '').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1);
 const cookie = (name,value,age) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${age}`;
-const SELECT = 'SELECT revision, config, updated_at FROM draw_config WHERE id = 1';
+const GRAND_AWARDED = "EXISTS(SELECT 1 FROM draw_mystery_visitors WHERE json_extract(result,'$.winner.id')='grand')";
+const SELECT = `SELECT revision, config, updated_at, ${GRAND_AWARDED} AS grand_awarded FROM draw_config WHERE id = 1`;
 const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), {
   status, headers: {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}
 });
-const data = row => ({revision:row.revision,config:validateDrawConfig(JSON.parse(row.config)),updatedAt:row.updated_at});
+const data = row => ({revision:row.revision,config:validateDrawConfig(JSON.parse(row.config)),updatedAt:row.updated_at,grandAwarded:!!row.grand_awarded});
 const initialized = new WeakMap();
 
 async function database(binding) {
@@ -17,7 +18,8 @@ async function database(binding) {
   if (!initialized.has(binding)) {
     const ready = (async () => {
       await db.prepare('CREATE TABLE IF NOT EXISTS draw_config (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL, config TEXT NOT NULL, updated_at TEXT NOT NULL)').run();
-      await db.prepare('CREATE TABLE IF NOT EXISTS draw_visitors (id TEXT PRIMARY KEY, result TEXT)').run();
+      await db.prepare('CREATE TABLE IF NOT EXISTS draw_mystery_visitors (id TEXT PRIMARY KEY, result TEXT)').run();
+      await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS draw_one_mystery_grand ON draw_mystery_visitors(json_extract(result,'$.winner.id')) WHERE json_extract(result,'$.winner.id')='grand'").run();
       await db.prepare('CREATE TABLE IF NOT EXISTS draw_auth_attempts (id TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires INTEGER NOT NULL)').run();
       await db.prepare('INSERT OR IGNORE INTO draw_config (id, revision, config, updated_at) VALUES (1, 1, ?, ?)')
         .bind(JSON.stringify(DRAW_DEFAULTS),new Date().toISOString()).run();
@@ -109,7 +111,7 @@ export async function drawAPI(request,env) {
       if(!Number.isSafeInteger(input?.revision) || input.revision < 1) return json({error:'缺少有效的奖池版本'},400);
       let config;
       try { config = validateDrawConfig(input.config); } catch(error) { return json({error:error.message},400); }
-      const row = await db.prepare('UPDATE draw_config SET config = ?, revision = revision + 1, updated_at = ? WHERE id = 1 AND revision = ? RETURNING revision, config, updated_at')
+      const row = await db.prepare(`UPDATE draw_config SET config = ?, revision = revision + 1, updated_at = ? WHERE id = 1 AND revision = ? RETURNING revision, config, updated_at, ${GRAND_AWARDED} AS grand_awarded`)
         .bind(JSON.stringify(config),new Date().toISOString(),input.revision).first();
       if(!row) return json({error:'其他管理员已更新奖池。你的修改已保留，请加载最新版后再修改。',code:'CONFLICT',...data(await db.prepare(SELECT).first())},409);
       return json(data(row));
@@ -119,12 +121,12 @@ export async function drawAPI(request,env) {
       const token = cookieValue(request,VISITOR_COOKIE);
       if(/^[a-f0-9]{64}$/.test(token || '')) {
         visitorId = await digest(token);
-        visitor = await db.prepare('SELECT result FROM draw_visitors WHERE id = ?').bind(visitorId).first();
+        visitor = await db.prepare('SELECT result FROM draw_mystery_visitors WHERE id = ?').bind(visitorId).first();
       }
       if(path === '/draw/api/participation') {
         if(visitor) return json({result:visitor.result ? JSON.parse(visitor.result) : null});
         const token = hex(crypto.getRandomValues(new Uint8Array(32)));
-        await db.prepare('INSERT INTO draw_visitors (id, result) VALUES (?, NULL)').bind(await digest(token)).run();
+        await db.prepare('INSERT INTO draw_mystery_visitors (id, result) VALUES (?, NULL)').bind(await digest(token)).run();
         return json({result:null},200,{'Set-Cookie':cookie(VISITOR_COOKIE,token,31536000)});
       }
       if(!visitor) return json({error:'请允许本站 Cookie，并刷新页面后再试',code:'VISITOR_REQUIRED'},401);
@@ -133,16 +135,16 @@ export async function drawAPI(request,env) {
     if(path === '/draw/api/draw') {
       if(visitor.result) return json({...current,...JSON.parse(visitor.result),alreadyDrawn:true});
       if(!current.config.activityEnabled) return json({error:'活动已暂停，请稍后再来',code:'PAUSED',...current},409);
-      const winner = pickDrawGift(current.config.gifts,pick);
-      if(!winner) return json({error:'好礼正在准备中，请稍后再来',code:'EMPTY',...current},409);
-      const result = {winner,time:Date.now(),showQuantity:current.config.showQuantity};
-      // Only one concurrent request may claim this anonymous credential.
-      const claimed = await db.prepare('UPDATE draw_visitors SET result = ? WHERE id = ? AND result IS NULL RETURNING result')
-        .bind(JSON.stringify(result),visitorId).first();
-      const stored = claimed || await db.prepare('SELECT result FROM draw_visitors WHERE id = ?').bind(visitorId).first();
-      return json({...current,...JSON.parse(stored.result),alreadyDrawn:!claimed});
+      const winner = pickDrawGift(pick), time=Date.now();
+      const result = gift=>JSON.stringify({winner:gift,time,showQuantity:false});
+      // One SQLite write decides both anonymous eligibility and global availability.
+      // A unique partial index additionally makes a second grand-prize row impossible.
+      const claimed = await db.prepare(`UPDATE draw_mystery_visitors SET result = CASE WHEN ? AND NOT ${GRAND_AWARDED} THEN ? ELSE ? END WHERE id = ? AND result IS NULL RETURNING result`)
+        .bind(winner.id==='grand'?1:0,result(DRAW_DEFAULTS.gifts[0]),result(DRAW_DEFAULTS.gifts[1]),visitorId).first();
+      const stored = claimed || await db.prepare('SELECT result FROM draw_mystery_visitors WHERE id = ?').bind(visitorId).first();
+      return json({...data(await db.prepare(SELECT).first()),...JSON.parse(stored.result),alreadyDrawn:!claimed});
     }
-    const etag = `"draw-config-weighted-v1-${current.revision}"`;
+    const etag = `"draw-mystery-v1-${current.revision}-${Number(current.grandAwarded)}"`;
     if(request.headers.get('If-None-Match') === etag) return new Response(null,{status:304,headers:{ETag:etag,'Cache-Control':'no-store'}});
     return json(current,200,{ETag:etag});
   } catch(error) {

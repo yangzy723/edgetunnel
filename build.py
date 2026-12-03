@@ -52,11 +52,10 @@ def build(mode='combined', output=None):
     draw_html = page_source(draw, '<script type="module" src="/draw/app.js"></script>', draw_script)
     photos = {}
     for source in sorted((draw / 'images').iterdir()):
-        if source.suffix.lower() in ('.jpg', '.png', '.webp'):
+        if source.suffix.lower() in ('.jpg', '.png', '.webp') and '/draw/images/' + source.name in draw_html:
             content = source.read_bytes()
             filename = f'{source.stem}.{hashlib.sha256(content).hexdigest()[:12]}{source.suffix}'
             photos[source.name] = (filename, content)
-            draw_html = draw_html.replace("file:'" + source.name + "'", "file:'" + filename + "'")
             draw_html = draw_html.replace('/draw/images/' + source.name, '/draw/images/' + filename)
     worker_files = {
         'router.js': PAGES / 'router.js',

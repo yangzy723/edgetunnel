@@ -30,25 +30,24 @@
       <p class="stage-note" id="stage-note">每名参与用户限抽一次</p>
     </section>
     <section class="prizes-panel" aria-labelledby="prizes-heading">
-      <div class="section-heading"><div><p class="eyebrow">THE GIFT COLLECTION</p><h2 id="prizes-heading">日常小美好<span id="prize-count">6 款心意</span></h2></div></div>
-      <p class="section-copy">实用的、贴心的，都是为你准备的。</p>
+      <div class="section-heading"><div><p class="eyebrow">A SECRET TO UNWRAP</p><h2 id="prizes-heading">神秘好礼<span id="prize-count">两份神秘心意</span></h2></div></div>
+      <p class="section-copy">奖品内容将在活动现场揭晓。</p>
       <div class="prize-grid" id="prize-grid"></div>
       <div class="pool-empty" id="pool-empty" hidden><span aria-hidden="true">✧</span><h3>好礼正在准备中</h3><p>惊喜即将就位，敬请期待。</p><button class="secondary" id="empty-settings">活动管理</button></div>
-      <div class="collection-foot"><span><i></i> 一份好礼，一份心意</span><span>小物件 · 大心意</span></div>
+      <div class="collection-foot"><span><i></i> <span id="grand-message">神秘大奖全场仅 1 份</span></span><span>每人限抽一次</span></div>
     </section>
   </div>
   <section class="history" aria-labelledby="history-heading"><div class="history-heading"><h2 id="history-heading">幸运留影 <span>LUCKY MOMENTS</span></h2><span>你的记录 · 仅自己可见</span></div><div id="history-list" class="history-list"><p class="history-empty">第一份幸运，等你来开启。</p></div></section>
-  <details class="rules"><summary>关于这份幸运 <span aria-hidden="true">＋</span></summary><p>每名参与用户限抽一次，每次随机获得一份好礼。抽奖结束后，可在本页查看中奖结果。礼品款式及领取安排以活动现场为准。</p></details>
+  <details class="rules"><summary>活动规则 <span aria-hidden="true">＋</span></summary><p>每名参与用户限抽一次。神秘大奖初始中奖概率为 2%，神秘小奖为 98%。大奖全场仅 1 份，抽中后，其余参与者均获得神秘小奖。抽奖结束后，可在本页查看结果，奖品内容及领取安排以活动现场为准。</p></details>
 </main>
 <footer class="wrap"><span>兴享好礼 · 让美好发生</span><span>EVERYDAY, A LITTLE MORE JOY.</span></footer>
 <dialog id="settings" aria-labelledby="settings-title">
   <form id="settings-form">
-    <div class="dialog-heading"><div><p class="eyebrow">MAKE IT YOURS</p><h2 id="settings-title">准备一份好礼</h2></div><button class="close-button" id="close-settings" type="button" aria-label="关闭活动设置">×</button></div>
-    <p class="dialog-intro">开关决定礼品是否参与抽奖。每份数量可自定，抽纸默认每份 2 包。权重越大，抽中机会越高；权重不代表剩余库存。</p>
+    <div class="dialog-heading"><div><p class="eyebrow">ACTIVITY MANAGEMENT</p><h2 id="settings-title">活动管理</h2></div><button class="close-button" id="close-settings" type="button" aria-label="关闭活动设置">×</button></div>
+    <p class="dialog-intro">神秘大奖概率 2%，神秘小奖概率 98%。大奖抽中后，后续参与者均获得小奖。</p>
     <label class="activity-toggle"><input type="checkbox" id="activity-enabled"> 开放抽奖<span>关闭后，所有设备暂停抽奖</span></label>
-    <div id="gift-editors" class="gift-editors"></div>
-    <div class="settings-options"><button class="secondary" id="add-gift" type="button">＋ 添加礼品</button><label><input id="show-quantity" type="checkbox" checked> 展示每份数量</label></div>
-    <p class="save-scope">保存后对所有设备生效；关闭的礼品不会参与抽奖，个人抽奖记录不共享。</p>
+    <div class="award-status"><span>神秘大奖 · 全场限 1 份</span><strong id="grand-status">正在读取…</strong></div>
+    <p class="save-scope">活动开关即时生效。暂停后重新开启不会恢复大奖名额或参与机会。</p>
     <p id="settings-error" class="error" role="alert" hidden></p>
     <button type="button" id="reload-settings" class="secondary" hidden>加载云端最新版（放弃本次修改）</button>
     <button type="button" id="reauth" class="secondary" hidden>重新验证密码，保留修改</button>

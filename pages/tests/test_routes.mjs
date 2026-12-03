@@ -122,7 +122,8 @@ test('draw routes serve the new page in both modes with independent cache valida
   for (const mode of ['combined', 'standalone']) {
     const { modules, out } = await fixture(t, mode);
     const photos = await readdir(join(out, 'draw/images'));
-    assert.equal(photos.length, 6);
+    assert.equal(photos.length, 1);
+    assert.match(photos[0], /^cib-logo\./);
     for (const name of photos) {
       const bytes = await readFile(join(out, 'draw/images', name));
       assert.ok(name.includes(createHash('sha256').update(bytes).digest('hex').slice(0,12)));
@@ -142,7 +143,9 @@ test('draw routes serve the new page in both modes with independent cache valida
       assert.equal(first.status, 200);
       const html = await first.text();
       assert.match(html, /兴享好礼/);
-      assert.match(html, /维达联名抽纸/);
+      assert.match(html, /神秘大奖/);
+      assert.match(html, /神秘小奖/);
+      assert.doesNotMatch(html, /维达联名抽纸|A5 软皮计划本|山茶花抽绳垃圾袋/);
       assert.doesNotMatch(html, /src="\/draw\/app.js"|href="\/draw\/styles.css"/);
       const tag = '"draw-page-' + createHash('sha256').update(html).digest('hex').slice(0,24) + '"';
       assert.equal(first.headers.get('ETag'), tag);
