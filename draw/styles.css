@@ -120,5 +120,22 @@ body{background:radial-gradient(900px circle at 88% -4%,#dfeafc 0,transparent 52
 .award-status{display:flex;flex-direction:column;gap:7px;padding:18px;border:1px solid #e5d5b2;background:#fbf6eb;border-radius:12px}
 .award-status span{font-size:12px;color:#8a754d}.award-status strong{font-size:16px;font-weight:600;color:#6c572e}
 #settings{max-width:480px}
+.probability-settings{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:20px;align-items:end}
+.probability-settings label,.small-probability{font-size:12px;color:#6b7e99}
+.probability-input{display:flex;align-items:center;gap:10px;margin-top:8px;padding:0 12px;border:1px solid #d5dfef;border-radius:8px;background:#fff}
+.probability-input input{width:100%;min-width:0;min-height:44px;border:0;outline-offset:0;background:transparent;color:var(--ink);font-size:17px}
+.small-probability strong{display:flex;align-items:center;margin-top:8px;min-height:44px;font-size:20px;color:#426ba3;font-weight:600}
+.settings-hint{font-size:11px;color:#8491a5;line-height:1.8;margin:10px 0 18px}
+.reset-section{border-top:1px solid var(--line);padding:18px 0;margin-top:22px}
+.reset-section h3{font-size:13px;margin:0 0 6px;color:#854b50}
+.reset-section p{font-size:11px;color:#8b7c84;line-height:1.8;margin:0 0 12px}
+.reset-button{min-height:44px;border:1px solid #e0bac1;background:#fff9fa;color:#a13e51;border-radius:9px;padding:10px 15px;font-size:12px}
+.reset-button:enabled:hover{background:#fff0f3}
+.reset-confirmation{padding:15px;background:#fff5f6;border:1px solid #efd3d9;border-radius:10px;margin-top:13px}
+.reset-confirmation>strong{font-size:13px;color:#9a3e50}
+.reset-confirmation p{margin:8px 0 14px}
+.reset-confirmation>div{display:flex;gap:10px;justify-content:flex-end}
+#settings-form:has(#reset-confirmation:not([hidden]))>.dialog-footer,
+#settings-form:has(#reset-confirmation:not([hidden])) #reset-activity{display:none}
 @media(max-width:760px){.prize-card{min-height:250px;padding:20px 9px}.prize-tier{font-size:7px;letter-spacing:1px}.prize-card .prize-art{height:120px;margin:10px 0}.prize-card .prize-art svg{height:110px;width:110px}.prize-card h3{font-size:21px}.prize-card p{font-size:10px}.prize-chance{font-size:10px;padding:5px 10px;margin-top:13px}}
 @media(max-width:360px){.prize-tier{font-size:6px}.prize-card{padding:18px 6px}.prize-card h3{font-size:20px}.prize-card p{font-size:9px}.prize-card .prize-art svg{width:100px;height:100px}}

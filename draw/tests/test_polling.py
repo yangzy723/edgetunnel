@@ -66,13 +66,16 @@ with sync_playwright() as p:
     page.clock.fast_forward(75000);page.evaluate('syncTask')
     expect(page.locator('#draw-label')).to_have_text('已参与抽奖')
     assert calls[before:]==['/draw/api/config','/draw/api/participation']
-    # Once a result is known, neither timers nor foreground events cause reads.
-    before=len(calls)
+    # Completed participants poll only shared state, so an administrator's reset
+    # can restore their eligibility without repeatedly reading private results.
     for _ in range(10):
-        page.clock.fast_forward(75000)
+        before=len(calls)
+        page.clock.fast_forward(75000);page.evaluate('syncTask')
+        assert calls[before:]==['/draw/api/config'],calls[before:]
+        before=len(calls)
         page.evaluate("window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'))")
-        page.clock.fast_forward(300)
-    assert len(calls)==before,calls[before:]
+        page.clock.fast_forward(300);page.evaluate('syncTask')
+        assert calls[before:]==['/draw/api/config'],calls[before:]
     expect(page.locator('#draw-button')).to_be_disabled()
     # Administrators can still explicitly load fresh settings after participating.
     page.locator('#open-settings').click()
@@ -82,4 +85,4 @@ with sync_playwright() as p:
     assert '/draw/api/config' in calls[before:]
     assert not errors,errors
     backend.close();browser.close()
-print('PASS: 60–75s config-only polling; hidden/completed visitors make no polls; foreground events coalesce; lost-response recovery; management after participation')
+print('PASS: 60–75s shared polling; hidden pages make no polls; completed visitors detect resets without private reads; foreground coalescing; lost-response recovery; management after participation')

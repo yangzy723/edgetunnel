@@ -68,6 +68,7 @@ jobs:
           python3 draw/tests/test_draw.py
           python3 draw/tests/test_shared.py
           python3 draw/tests/test_polling.py
+          python3 draw/tests/test_reset.py
           python3 music/tests/test_music.py
       - uses: actions/upload-artifact@v4
         with:

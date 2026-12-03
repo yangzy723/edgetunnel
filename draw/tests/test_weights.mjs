@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {DRAW_DEFAULTS,validateDrawConfig,pickDrawGift} from '../model.js';
 
-test('exactly two of every 100 initial tickets select the grand prize',()=>{
+test('exactly two percent of initial tickets select the grand prize',()=>{
   const counts={};
-  for(let ticket=0;ticket<100;ticket++) {
-    const gift=pickDrawGift(total=>{assert.equal(total,100);return ticket;});
+  for(let ticket=0;ticket<10000;ticket++) {
+    const gift=pickDrawGift(DRAW_DEFAULTS,total=>{assert.equal(total,10000);return ticket;});
     counts[gift.id]=(counts[gift.id]||0)+1;
   }
-  assert.deepEqual(counts,{grand:2,small:98});
+  assert.deepEqual(counts,{grand:200,small:9800});
 });
 test('the activity switch cannot change prize names, odds or quantities',()=>{
   const config=structuredClone(DRAW_DEFAULTS);
@@ -26,4 +26,14 @@ test('old product pools become mystery awards while retaining the activity switc
   const legacy={activityEnabled:false,showQuantity:true,gifts:[{id:'book',name:'Old product',weight:30}]};
   assert.deepEqual(validateDrawConfig(legacy),{...DRAW_DEFAULTS,activityEnabled:false});
   for(const invalid of [null,{}, {activityEnabled:'true'}])assert.throws(()=>validateDrawConfig(invalid));
+});
+test('configurable probability supports hundredths and exact zero and one-hundred percent',()=>{
+  for(const chance of [0,1,375,5000,10000]) {
+    const config=validateDrawConfig({activityEnabled:true,grandChanceBps:chance});
+    let grand=0;
+    for(let n=0;n<10000;n++)if(pickDrawGift(config,()=>n).id==='grand')grand++;
+    assert.equal(grand,chance);
+    assert.equal(config.gifts[0].weight+config.gifts[1].weight,10000);
+  }
+  for(const invalid of [-1,10001,1.5,null,'200',NaN])assert.throws(()=>validateDrawConfig({activityEnabled:true,grandChanceBps:invalid}));
 });

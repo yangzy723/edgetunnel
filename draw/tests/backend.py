@@ -13,6 +13,7 @@ class Backend:
         Thread(target=self.server.serve_forever, daemon=True).start()
         self.page = browser.new_page()
         self.page.expose_function('sql', self.sql)
+        self.page.expose_function('sqlBatch', self.batch)
         self.page.goto(f'http://127.0.0.1:{self.server.server_port}/')
         self.page.evaluate('''async () => {
           // Browser Response filters Set-Cookie; Workers Response exposes it.
@@ -25,7 +26,7 @@ class Backend:
           globalThis.env = { DRAW_ADMIN_PASSWORD: 'test-only-secret', EAT_DB: {
             withSession(mode) {
               if(mode !== 'first-primary') throw Error('Not primary');
-              return {prepare(query) {return {args:[], bind(...args){this.args=args;return this},
+              return {batch(statements){return sqlBatch(statements.map(s=>[s.query,s.args]))},prepare(query) {return {query,args:[], bind(...args){this.args=args;return this},
                 first(){return sql(query,this.args)}, run(){return sql(query,this.args)}
               }}};
             }
@@ -35,6 +36,19 @@ class Backend:
         row = self.connection.execute(query, args).fetchone()
         self.connection.commit()
         return dict(row) if row else None
+    def batch(self, statements):
+        self.connection.execute('BEGIN')
+        try:
+            results=[]
+            for query,args in statements:
+                cursor=self.connection.execute(query,args)
+                rows=cursor.fetchall()
+                results.append({'results':[dict(row) for row in rows],'meta':{'changes':max(0,cursor.rowcount)}})
+            self.connection.commit()
+            return results
+        except Exception:
+            self.connection.rollback()
+            raise
     def request(self, path='config', method='GET', data=None, headers=None, missing=False):
         return self.page.evaluate('''async ({path,method,data,headers,missing}) => {
           const request = new Request('https://draw.test/draw/api/'+path, {

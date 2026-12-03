@@ -2,11 +2,14 @@ import { validateDrawConfig } from './model.js';
 'use strict';
 const $ = id => document.getElementById(id);
 const HISTORY_KEY = 'cib-draw-mystery-history-v1';
+const HISTORY_GENERATION_KEY = HISTORY_KEY+'-generation';
+const probability = bps => `${Number((bps/100).toFixed(2))}%`;
 const illustrations = {grand: '<path d="m29 72 55 22 51-26v63l-51 26-55-23Z" fill="#dcbd7f"/><path d="m84 94 51-26v63l-51 26Z" fill="#b98e4e"/><path d="m24 58 53-24 64 23-57 28Z" fill="#f5e4bb"/><path d="m24 58 60 27v20L24 79Z" fill="#e8cd99"/><path d="m84 85 57-28v21l-57 27Z" fill="#c9a56c"/><path d="m48 47 57 27v72l14-7V67L62 41Z" fill="#f9f0dc"/><path d="m111 47-57 26v71l14 6V79l57-26Z" fill="#fff5df"/><path d="M81 50C35 48 39 6 61 20c14 9 20 30 20 30Z" fill="#f8e7c3" stroke="#d0ab6d" stroke-width="2"/><path d="M82 50c4-42 35-49 36-28 1 19-36 28-36 28Z" fill="#ffefd0" stroke="#d0ab6d" stroke-width="2"/><ellipse cx="82" cy="49" rx="9" ry="7" fill="#e7c386"/>',gift: '<path d="m29 72 55 22 51-26v63l-51 26-55-23Z" fill="#a9c5ee"/><path d="m84 94 51-26v63l-51 26Z" fill="#5f8bc8"/><path d="m24 58 53-24 64 23-57 28Z" fill="#e0edff"/><path d="m24 58 60 27v20L24 79Z" fill="#bcd4f4"/><path d="m84 85 57-28v21l-57 27Z" fill="#87adde"/><path d="m48 47 57 27v72l14-7V67L62 41Z" fill="#eff6ff"/><path d="m111 47-57 26v71l14 6V79l57-26Z" fill="#f6faff"/><path d="M81 50C35 48 39 6 61 20c14 9 20 30 20 30Z" fill="#d4e5fb" stroke="#80a8d9" stroke-width="2"/><path d="M82 50c4-42 35-49 36-28 1 19-36 28-36 28Z" fill="#edf5ff" stroke="#80a8d9" stroke-width="2"/><ellipse cx="82" cy="49" rx="9" ry="7" fill="#a5c5ee"/>'};
 
 let config = {activityEnabled:false,showQuantity:true,gifts:[]}, history = [], drawing = false, toastTimer;
 
 let receipt = null, participationReady = false, grandAwarded = false;
+let generation = 0, historyGeneration = 1, resetRequest = null;
 let revision = 0, cloudReady = false, starting = false, saving = false, openingSettings = false;
 let syncController, syncEpoch = 0, syncTask, editorRevision = 0;
 function controls() {
@@ -31,7 +34,18 @@ async function api(path, options={}) {
 }
 function snapshot(value) {
   if(!value || !Number.isSafeInteger(value.revision) || value.revision<revision) return;
-  const next=validateDrawConfig(value.config), changed=value.revision!==revision || !cloudReady || grandAwarded!==!!value.grandAwarded;
+  const nextGeneration=value.generation??1;
+  if(nextGeneration<generation) return;
+  const next=validateDrawConfig(value.config), changed=value.revision!==revision || !cloudReady || grandAwarded!==!!value.grandAwarded || generation!==nextGeneration;
+  if(generation!==nextGeneration) {
+    receipt=null; participationReady=false;
+    if(historyGeneration!==nextGeneration) {
+      history=[]; renderHistory();
+      try { localStorage.removeItem(HISTORY_KEY); } catch(_) {}
+    }
+    generation=historyGeneration=nextGeneration;
+    try { localStorage.setItem(HISTORY_GENERATION_KEY,String(generation)); } catch(_) {}
+  }
   config=next; revision=value.revision; grandAwarded=!!value.grandAwarded; cloudReady=true;
   if(changed) renderPool();
   cloudStatus(config.activityEnabled ? '好礼已就绪' : '活动暂时休息');
@@ -46,23 +60,30 @@ async function syncConfig(force=false, checkParticipation=true) {
   const timer=setTimeout(()=>controller.abort(),10000);
   const task=(async()=>{
     try {
-      const value=await api('config',{signal:controller.signal,headers:cloudReady?{'If-None-Match':`"draw-mystery-v1-${revision}-${Number(grandAwarded)}"`}:{}});
+      const recovering=!cloudReady;
+      const value=await api('config',{signal:controller.signal,headers:cloudReady?{'If-None-Match':`"draw-mystery-v2-${revision}-${Number(grandAwarded)}"`}:{}});
       if(epoch!==syncEpoch) return;
-      // Routine polling only needs the shared configuration. Check personal state
-      // on entry, foreground return, explicit refresh, or recovery from failure.
-      if(checkParticipation || !participationReady || !cloudReady) {
+      if(value) snapshot(value);
+      // Completed participants still check the campaign, but only fetch their
+      // receipt again after a reset or when recovering an uncertain result.
+      if(checkParticipation&&!receipt || !participationReady || recovering) {
         const loadParticipation=()=>api('participation',{signal:controller.signal});
         const participation=await (navigator.locks ? navigator.locks.request('draw-visitor',loadParticipation) : loadParticipation());
         if(epoch!==syncEpoch) return;
+        if(participation.generation!==generation) {
+          snapshot(await api('config',{signal:controller.signal}));
+          if(epoch!==syncEpoch) return;
+          if(participation.generation!==generation) throw Error('活动刚刚更新，请重试');
+        }
         participationReady=true;
-        receipt=participation.result;
+        receipt=participation.result?{...participation.result,generation:participation.generation}:null;
         if(receipt) rememberResult(receipt);
       }
-      if(value) snapshot(value);
-      else { cloudReady=true; cloudStatus(config.activityEnabled?'好礼已就绪':'活动暂时休息'); controls(); }
-      if(receipt) showReceipt();
+      cloudReady=true; cloudStatus(config.activityEnabled?'好礼已就绪':'活动暂时休息'); controls();
+      if(receipt) showReceipt(); else resetResult();
     } catch(error) {
       if(epoch!==syncEpoch) return;
+      if(error.data?.code==='RESET') snapshot(error.data);
       cloudReady=false; cloudStatus('暂时连接不上，请稍后重试',true); controls();
       if(force) throw error;
     } finally { clearTimeout(timer); if(epoch===syncEpoch) syncTask=null; }
@@ -75,6 +96,7 @@ function toast(message) {
   toastTimer = setTimeout(() => $('toast').hidden = true, 4500);
 }
 try {
+  historyGeneration=Number(localStorage.getItem(HISTORY_GENERATION_KEY))||1;
   const saved = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
   if (!Array.isArray(saved)) throw Error();
   history = saved.filter(item => item && typeof item.name === 'string' && item.name.length <= 32 &&
@@ -102,17 +124,19 @@ function renderPool() {
     const picture = el('div','prize-art'); picture.append(art(gift.icon));
     card.append(el('span','prize-tier',gift.id==='grand'?'THE GRAND PRIZE':'A LITTLE SURPRISE'),picture,
       el('h3','',gift.name),el('p','',gift.note));
-    card.append(el('span','prize-chance',claimed?'已揭晓':(gift.id==='grand'?'2%':grandAwarded?'100%':'98%')+' 中奖机会'));
+    card.append(el('span','prize-chance',claimed?'已揭晓':probability(gift.id==='grand'?config.grandChanceBps:grandAwarded?10000:10000-config.grandChanceBps)+' 中奖机会'));
     return card;
   }));
   $('prize-count').textContent = '两份神秘心意';
   $('pool-empty').hidden = !!gifts.length;
   $('prize-grid').hidden = !gifts.length;
   $('grand-message').textContent=grandAwarded?'神秘大奖已揭晓，小奖惊喜继续':'神秘大奖全场仅 1 份';
+  $('rules-probability').textContent=grandAwarded?'神秘大奖已揭晓，当前神秘小奖概率为 100%。':`神秘大奖概率为 ${probability(config.grandChanceBps)}，神秘小奖为 ${probability(10000-config.grandChanceBps)}。`;
   controls();
   resetResult();
 }
 function rememberResult(result) {
+  if(result.generation!=null && result.generation!==generation) return;
   const item={name:result.winner.name,icon:result.winner.icon,time:result.time};
   if(!history.some(old=>old.time===item.time && old.name===item.name)) {
     history.unshift(item); history=history.slice(0,12);
@@ -174,7 +198,9 @@ async function draw() {
   } catch(error) {
     if(error.data?.config) snapshot(error.data);
     else { cloudReady=false; cloudStatus('暂未收到结果，请重试查看',true); }
-    starting=false; controls(); $('draw-label').textContent='开启幸运'; toast(error.message || '网络异常，请重试'); return;
+    starting=false; controls(); $('draw-label').textContent='开启幸运'; toast(error.message || '网络异常，请重试');
+    if(error.data?.code==='RESET') syncConfig(true).catch(()=>{});
+    return;
   }
   const gifts=config.gifts.filter(g=>g.enabled);
   const index=gifts.findIndex(g=>g.id===result.winner.id);
@@ -216,8 +242,16 @@ function fillSettings() {
   $('settings-error').hidden=true; $('reload-settings').hidden=true; $('reauth').hidden=true;
   $('activity-enabled').checked=config.activityEnabled;
   $('grand-status').textContent=grandAwarded?'已揭晓 · 大奖名额已使用':'尚未揭晓 · 剩余 1 份';
+  $('grand-probability').value=config.grandChanceBps/100;
+  updateProbability();
+  $('reset-confirmation').hidden=true; resetRequest=null;
   editorRevision=revision;
 }
+function updateProbability() {
+  const chance=Number($('grand-probability').value);
+  $('small-probability').textContent=Number.isFinite(chance)&&chance>=0&&chance<=100?probability(10000-Math.round(chance*100)):'—';
+}
+$('grand-probability').oninput=updateProbability;
 function showAuth() {
   $('auth-error').hidden=true; $('admin-password').value=''; $('auth-dialog').showModal();
 }
@@ -257,7 +291,7 @@ $('settings-form').onsubmit = async event => {
   event.preventDefault(); if(saving) return;
   $('settings-error').hidden=true; $('reload-settings').hidden=true; $('reauth').hidden=true;
   try {
-    const next = validateDrawConfig({activityEnabled:$('activity-enabled').checked});
+    const next = validateDrawConfig({activityEnabled:$('activity-enabled').checked,grandChanceBps:Math.round(Number($('grand-probability').value)*100)});
     saving=true; stopSync(); controls();
     const fields=[...$('settings-form').querySelectorAll('input,select,button')];
     const previous=fields.map(node=>node.disabled); fields.forEach(node=>node.disabled=true);
@@ -271,6 +305,31 @@ $('settings-form').onsubmit = async event => {
     $('settings-error').scrollIntoView({block:'nearest'});
   } finally { saving=false; controls(); }
 };
+$('reset-activity').onclick=()=>{
+  $('reset-confirmation').hidden=false;
+  $('cancel-reset').focus({preventScroll:true});
+  $('reset-confirmation').scrollIntoView({block:'nearest'});
+};
+$('cancel-reset').onclick=()=>{$('reset-confirmation').hidden=true; $('reset-activity').focus();};
+$('confirm-reset').onclick=async()=>{
+  if(saving) return;
+  resetRequest??={revision:editorRevision,requestId:crypto.randomUUID()};
+  saving=true; stopSync(); controls();
+  $('settings-error').hidden=true; $('reload-settings').hidden=true; $('reauth').hidden=true;
+  const fields=[...$('settings-form').querySelectorAll('input,button')], previous=fields.map(node=>node.disabled);
+  fields.forEach(node=>node.disabled=true);
+  try {
+    const value=await api('reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(resetRequest)});
+    snapshot(value);
+    await syncConfig(true);
+    fillSettings(); toast('活动已重置，所有参与者可以重新抽奖');
+  } catch(error) {
+    $('settings-error').textContent=error.status?error.message:'暂未确认重置结果，请重试；重复请求不会重复重置';
+    $('settings-error').hidden=false;
+    $('reload-settings').hidden=error.status!==409; $('reauth').hidden=error.status!==401;
+    $('settings-error').scrollIntoView({block:'nearest'});
+  } finally { fields.forEach((node,i)=>node.disabled=previous[i]); saving=false; controls(); }
+};
 $('settings').addEventListener('cancel',event=>{if(saving) event.preventDefault();});
 $('settings').addEventListener('close',()=>{if(!saving) syncConfig();});
 $('open-settings').onclick = openSettings; $('empty-settings').onclick = openSettings;
@@ -279,15 +338,15 @@ $('draw-button').onclick = draw;
 $('retry-sync').onclick=()=>syncConfig(true).catch(()=>{});
 renderPool(); renderHistory(); syncConfig();
 function autoSync(checkParticipation=false) {
-  if(document.hidden || receipt) return;
+  if(document.hidden) return;
   return syncConfig(false,checkParticipation);
 }
-// Stagger devices to avoid a synchronized burst; completed visitors make no polls.
+// Stagger devices; completed participants only need shared reset detection.
 setInterval(()=>autoSync(),60000+Math.floor(Math.random()*15000));
 let foregroundTimer;
 function foregroundSync() {
   clearTimeout(foregroundTimer);
-  if(document.hidden || receipt) return;
+  if(document.hidden) return;
   foregroundTimer=setTimeout(()=>autoSync(true),250);
 }
 window.addEventListener('focus',foregroundSync);

@@ -5,11 +5,11 @@ const ADMIN_COOKIE = '__Host-draw_admin';
 const cookieValue = (request,name) => (request.headers.get('Cookie') || '').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1);
 const cookie = (name,value,age) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${age}`;
 const GRAND_AWARDED = "EXISTS(SELECT 1 FROM draw_mystery_visitors WHERE json_extract(result,'$.winner.id')='grand')";
-const SELECT = `SELECT revision, config, updated_at, ${GRAND_AWARDED} AS grand_awarded FROM draw_config WHERE id = 1`;
+const SELECT = `SELECT revision, config, updated_at, generation, ${GRAND_AWARDED} AS grand_awarded FROM draw_config JOIN draw_campaign USING(id) WHERE id = 1`;
 const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), {
   status, headers: {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}
 });
-const data = row => ({revision:row.revision,config:validateDrawConfig(JSON.parse(row.config)),updatedAt:row.updated_at,grandAwarded:!!row.grand_awarded});
+const data = row => ({revision:row.revision,config:validateDrawConfig(JSON.parse(row.config)),updatedAt:row.updated_at,generation:row.generation,grandAwarded:!!row.grand_awarded});
 const initialized = new WeakMap();
 
 async function database(binding) {
@@ -19,6 +19,8 @@ async function database(binding) {
     const ready = (async () => {
       await db.prepare('CREATE TABLE IF NOT EXISTS draw_config (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL, config TEXT NOT NULL, updated_at TEXT NOT NULL)').run();
       await db.prepare('CREATE TABLE IF NOT EXISTS draw_mystery_visitors (id TEXT PRIMARY KEY, result TEXT)').run();
+      await db.prepare('CREATE TABLE IF NOT EXISTS draw_campaign (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL, last_reset TEXT, operation_id TEXT)').run();
+      await db.prepare('INSERT OR IGNORE INTO draw_campaign(id,generation) VALUES(1,1)').run();
       await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS draw_one_mystery_grand ON draw_mystery_visitors(json_extract(result,'$.winner.id')) WHERE json_extract(result,'$.winner.id')='grand'").run();
       await db.prepare('CREATE TABLE IF NOT EXISTS draw_auth_attempts (id TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires INTEGER NOT NULL)').run();
       await db.prepare('INSERT OR IGNORE INTO draw_config (id, revision, config, updated_at) VALUES (1, 1, ?, ?)')
@@ -73,7 +75,7 @@ function pick(count) {
 
 export async function drawAPI(request,env) {
   const url = new URL(request.url), path = url.pathname, method = request.method;
-  const methods = path === '/draw/api/config' ? ['GET','PUT'] : path === '/draw/api/auth' ? ['GET','POST','DELETE'] : path === '/draw/api/draw' ? ['POST'] : path === '/draw/api/participation' ? ['GET'] : [];
+  const methods = path === '/draw/api/config' ? ['GET','PUT'] : path === '/draw/api/auth' ? ['GET','POST','DELETE'] : ['/draw/api/draw','/draw/api/reset'].includes(path) ? ['POST'] : path === '/draw/api/participation' ? ['GET'] : [];
   if(!methods.length) return json({error:'接口不存在'},404);
   if(!methods.includes(method)) return json({error:'不支持的请求方法'},405,{Allow:methods.join(', ')});
   if(method !== 'GET') {
@@ -83,16 +85,17 @@ export async function drawAPI(request,env) {
   if(path === '/draw/api/auth' && method === 'DELETE') return json({authenticated:false},200,{'Set-Cookie':cookie(ADMIN_COOKIE,'',0)});
   try {
     let password;
-    if(path === '/draw/api/auth' || method === 'PUT') {
+    if(path === '/draw/api/auth' || method === 'PUT' || path === '/draw/api/reset') {
       password = env.DRAW_ADMIN_PASSWORD;
       if(typeof password !== 'string' || !password.length) return json({error:'管理密码尚未配置，请在变量和密钥中设置 DRAW_ADMIN_PASSWORD',code:'AUTH_NOT_CONFIGURED'},503);
-      if(method !== 'POST') {
+      if(path !== '/draw/api/auth' || method !== 'POST') {
         const authenticated = await authorized(request,password);
         if(path === '/draw/api/auth') return json({authenticated});
         if(!authenticated) return json({error:'管理验证已失效，请重新输入密码',code:'UNAUTHORIZED'},401);
       }
     }
     const db = await database(env.DRAW_DB || env.EAT_DB);
+    const resetConflict = async () => json({error:'活动已重置，请重新同步后再抽奖',code:'RESET',...data(await db.prepare(SELECT).first())},409);
     if(path === '/draw/api/auth') {
       const attempt = await body(request);
       if(typeof attempt?.password !== 'string' || attempt.password.length > 256) return json({error:'请输入有效的管理密码'},400);
@@ -111,40 +114,58 @@ export async function drawAPI(request,env) {
       if(!Number.isSafeInteger(input?.revision) || input.revision < 1) return json({error:'缺少有效的奖池版本'},400);
       let config;
       try { config = validateDrawConfig(input.config); } catch(error) { return json({error:error.message},400); }
-      const row = await db.prepare(`UPDATE draw_config SET config = ?, revision = revision + 1, updated_at = ? WHERE id = 1 AND revision = ? RETURNING revision, config, updated_at, ${GRAND_AWARDED} AS grand_awarded`)
+      const row = await db.prepare(`UPDATE draw_config SET config = ?, revision = revision + 1, updated_at = ? WHERE id = 1 AND revision = ? RETURNING revision, config, updated_at, (SELECT generation FROM draw_campaign WHERE id=1) AS generation, ${GRAND_AWARDED} AS grand_awarded`)
         .bind(JSON.stringify(config),new Date().toISOString(),input.revision).first();
       if(!row) return json({error:'其他管理员已更新奖池。你的修改已保留，请加载最新版后再修改。',code:'CONFLICT',...data(await db.prepare(SELECT).first())},409);
       return json(data(row));
     }
+    if(path === '/draw/api/reset') {
+      const input=await body(request);
+      if(!Number.isSafeInteger(input?.revision) || input.revision<1 || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(input.requestId||'')) return json({error:'缺少有效的活动版本或重置编号'},400);
+      const operation=crypto.randomUUID();
+      const result=await db.batch([
+        db.prepare('UPDATE draw_campaign SET generation=generation+1,last_reset=?,operation_id=? WHERE id=1 AND last_reset IS NOT ? AND EXISTS(SELECT 1 FROM draw_config WHERE id=1 AND revision=?)').bind(input.requestId,operation,input.requestId,input.revision),
+        db.prepare('DELETE FROM draw_mystery_visitors WHERE EXISTS(SELECT 1 FROM draw_campaign WHERE operation_id=?)').bind(operation),
+        db.prepare('UPDATE draw_config SET revision=revision+1,updated_at=? WHERE id=1 AND EXISTS(SELECT 1 FROM draw_campaign WHERE operation_id=?)').bind(new Date().toISOString(),operation)
+      ]);
+      const current=data(await db.prepare(SELECT).first());
+      if(!result[0].meta.changes && (await db.prepare('SELECT last_reset FROM draw_campaign WHERE id=1').first()).last_reset!==input.requestId) return json({error:'活动已由其他管理员更新，请加载最新版后再重置',code:'CONFLICT',...current},409);
+      return json({...current,alreadyReset:!result[0].meta.changes});
+    }
+    const current = data(await db.prepare(SELECT).first());
     let visitor, visitorId;
     if(path === '/draw/api/participation' || path === '/draw/api/draw') {
       const token = cookieValue(request,VISITOR_COOKIE);
       if(/^[a-f0-9]{64}$/.test(token || '')) {
         visitorId = await digest(token);
-        visitor = await db.prepare('SELECT result FROM draw_mystery_visitors WHERE id = ?').bind(visitorId).first();
+        visitor = await db.prepare('SELECT result FROM draw_mystery_visitors WHERE id = ? AND EXISTS(SELECT 1 FROM draw_campaign WHERE generation=?)').bind(visitorId,current.generation).first();
       }
       if(path === '/draw/api/participation') {
-        if(visitor) return json({result:visitor.result ? JSON.parse(visitor.result) : null});
+        if(visitor) return json({result:visitor.result ? JSON.parse(visitor.result) : null,generation:current.generation});
         const token = hex(crypto.getRandomValues(new Uint8Array(32)));
-        await db.prepare('INSERT INTO draw_mystery_visitors (id, result) VALUES (?, NULL)').bind(await digest(token)).run();
-        return json({result:null},200,{'Set-Cookie':cookie(VISITOR_COOKIE,token,31536000)});
+        const created=await db.prepare('INSERT INTO draw_mystery_visitors (id, result) SELECT ?,NULL WHERE EXISTS(SELECT 1 FROM draw_campaign WHERE generation=?) RETURNING id').bind(await digest(token),current.generation).first();
+        if(!created) return resetConflict();
+        return json({result:null,generation:current.generation},200,{'Set-Cookie':cookie(VISITOR_COOKIE,token,31536000)});
       }
+      if(!visitor && visitorId) return resetConflict();
       if(!visitor) return json({error:'请允许本站 Cookie，并刷新页面后再试',code:'VISITOR_REQUIRED'},401);
     }
-    const current = data(await db.prepare(SELECT).first());
     if(path === '/draw/api/draw') {
       if(visitor.result) return json({...current,...JSON.parse(visitor.result),alreadyDrawn:true});
       if(!current.config.activityEnabled) return json({error:'活动已暂停，请稍后再来',code:'PAUSED',...current},409);
-      const winner = pickDrawGift(pick), time=Date.now();
-      const result = gift=>JSON.stringify({winner:gift,time,showQuantity:false});
+      const winner = pickDrawGift(current.config,pick), time=Date.now();
+      const result = gift=>JSON.stringify({winner:gift,time,showQuantity:false,generation:current.generation});
       // One SQLite write decides both anonymous eligibility and global availability.
       // A unique partial index additionally makes a second grand-prize row impossible.
-      const claimed = await db.prepare(`UPDATE draw_mystery_visitors SET result = CASE WHEN ? AND NOT ${GRAND_AWARDED} THEN ? ELSE ? END WHERE id = ? AND result IS NULL RETURNING result`)
-        .bind(winner.id==='grand'?1:0,result(DRAW_DEFAULTS.gifts[0]),result(DRAW_DEFAULTS.gifts[1]),visitorId).first();
+      const claimed = await db.prepare(`UPDATE draw_mystery_visitors SET result = CASE WHEN ? AND NOT ${GRAND_AWARDED} THEN ? ELSE ? END WHERE id = ? AND result IS NULL AND EXISTS(SELECT 1 FROM draw_campaign WHERE generation=?) AND EXISTS(SELECT 1 FROM draw_config WHERE revision=?) RETURNING result`)
+        .bind(winner.id==='grand'?1:0,result(current.config.gifts[0]),result(current.config.gifts[1]),visitorId,current.generation,current.revision).first();
       const stored = claimed || await db.prepare('SELECT result FROM draw_mystery_visitors WHERE id = ?').bind(visitorId).first();
-      return json({...data(await db.prepare(SELECT).first()),...JSON.parse(stored.result),alreadyDrawn:!claimed});
+      const latest=data(await db.prepare(SELECT).first());
+      if(latest.generation!==current.generation || !stored) return resetConflict();
+      if(!stored.result) return json({error:'活动设置已更新，请重新同步后再抽奖',code:'CONFIG_CHANGED',...latest},409);
+      return json({...latest,...JSON.parse(stored.result),alreadyDrawn:!claimed});
     }
-    const etag = `"draw-mystery-v1-${current.revision}-${Number(current.grandAwarded)}"`;
+    const etag = `"draw-mystery-v2-${current.revision}-${Number(current.grandAwarded)}"`;
     if(request.headers.get('If-None-Match') === etag) return new Response(null,{status:304,headers:{ETag:etag,'Cache-Control':'no-store'}});
     return json(current,200,{ETag:etag});
   } catch(error) {

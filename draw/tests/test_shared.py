@@ -60,7 +60,7 @@ with sync_playwright() as p:
           return {status:response.status,...await response.json()};
         }))""",cookies)
     # Same credential: one successful claim, all retries receive the exact same result.
-    backend.page.evaluate("() => {crypto.getRandomValues=array=>{if(array instanceof Uint32Array){array[0]=99;return array;}return originalRandom(array);};}")
+    backend.page.evaluate("() => {crypto.getRandomValues=array=>{if(array instanceof Uint32Array){array[0]=9999;return array;}return originalRandom(array);};}")
     first=visitor();results=concurrent([first]*8)
     assert all(r['status']==200 for r in results)
     assert sum(not r['alreadyDrawn'] for r in results)==1
@@ -94,7 +94,7 @@ with sync_playwright() as p:
     current=api()['data'];current['config']['gifts'][0]['weight']=100
     current['config']['gifts'][0]['name']='Override'
     saved=api(method='PUT',data=current,headers=auth)['data']
-    assert saved['grandAwarded'] and saved['config']['gifts'][0]['weight']==2
+    assert saved['grandAwarded'] and saved['config']['gifts'][0]['weight']==200
     assert saved['config']['gifts'][0]['name']=='神秘大奖'
     assert api('draw','POST',headers={'Cookie':visitor()})['data']['winner']['id']=='small'
     # Shared activity settings and private receipts in two actual browser contexts.
@@ -160,7 +160,7 @@ with sync_playwright() as p:
     b.locator('#draw-button').click();expect(b.locator('#toast')).to_contain_text('暂停')
     assert api()['data']['grandAwarded']
     assert api('draw','POST',headers={'Cookie':tickets[grand_index]})['data']['winner']['id']=='grand'
-    assert set(api()['data'])=={'config','revision','updatedAt','grandAwarded'}
+    assert set(api()['data'])=={'config','revision','updatedAt','grandAwarded','generation'}
     # No offline or local-storage fallback may generate an award.
     b.route('**/draw/api/config',lambda route:route.fulfill(status=503,json={'error':'offline'}))
     b.reload();expect(b.locator('#retry-sync')).to_be_visible();expect(b.locator('#draw-button')).to_be_disabled()
