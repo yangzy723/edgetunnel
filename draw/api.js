@@ -2,6 +2,7 @@ import { DRAW_DEFAULTS, validateDrawConfig, pickDrawGift } from './model.js';
 
 const VISITOR_COOKIE = '__Host-draw_visitor';
 const ADMIN_COOKIE = '__Host-draw_admin';
+const validRequestId = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 const cookieValue = (request,name) => (request.headers.get('Cookie') || '').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1);
 const cookie = (name,value,age) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${age}`;
 const GRAND_AWARDED = "EXISTS(SELECT 1 FROM draw_mystery_visitors WHERE json_extract(result,'$.winner.id')='grand')";
@@ -121,7 +122,7 @@ export async function drawAPI(request,env) {
     }
     if(path === '/draw/api/reset') {
       const input=await body(request);
-      if(!Number.isSafeInteger(input?.revision) || input.revision<1 || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(input.requestId||'')) return json({error:'缺少有效的活动版本或重置编号'},400);
+      if(!Number.isSafeInteger(input?.revision) || input.revision<1 || !validRequestId(input.requestId)) return json({error:'缺少有效的活动版本或重置编号'},400);
       const operation=crypto.randomUUID();
       const result=await db.batch([
         db.prepare('UPDATE draw_campaign SET generation=generation+1,last_reset=?,operation_id=? WHERE id=1 AND last_reset IS NOT ? AND EXISTS(SELECT 1 FROM draw_config WHERE id=1 AND revision=?)').bind(input.requestId,operation,input.requestId,input.revision),
@@ -133,36 +134,46 @@ export async function drawAPI(request,env) {
       return json({...current,alreadyReset:!result[0].meta.changes});
     }
     const current = data(await db.prepare(SELECT).first());
-    let visitor, visitorId;
+    let visitor, token;
     if(path === '/draw/api/participation' || path === '/draw/api/draw') {
-      const token = cookieValue(request,VISITOR_COOKIE);
+      token = cookieValue(request,VISITOR_COOKIE);
       if(/^[a-f0-9]{64}$/.test(token || '')) {
-        visitorId = await digest(token);
-        visitor = await db.prepare('SELECT result FROM draw_mystery_visitors WHERE id = ? AND EXISTS(SELECT 1 FROM draw_campaign WHERE generation=?)').bind(visitorId,current.generation).first();
+        visitor = await db.prepare('SELECT id FROM draw_mystery_visitors WHERE id = ? AND EXISTS(SELECT 1 FROM draw_campaign WHERE generation=?)').bind(await digest(token),current.generation).first();
       }
       if(path === '/draw/api/participation') {
-        if(visitor) return json({result:visitor.result ? JSON.parse(visitor.result) : null,generation:current.generation});
-        const token = hex(crypto.getRandomValues(new Uint8Array(32)));
-        const created=await db.prepare('INSERT INTO draw_mystery_visitors (id, result) SELECT ?,NULL WHERE EXISTS(SELECT 1 FROM draw_campaign WHERE generation=?) RETURNING id').bind(await digest(token),current.generation).first();
-        if(!created) return resetConflict();
-        return json({result:null,generation:current.generation},200,{'Set-Cookie':cookie(VISITOR_COOKIE,token,31536000)});
+        const requestId=url.searchParams.get('requestId');
+        if(requestId!==null && !validRequestId(requestId)) return json({error:'无效的抽奖编号'},400);
+        const headers={};
+        if(!visitor) {
+          if(!/^[a-f0-9]{64}$/.test(token || '')) token=hex(crypto.getRandomValues(new Uint8Array(32)));
+          const created=await db.prepare('INSERT OR IGNORE INTO draw_mystery_visitors (id, result) SELECT ?,NULL WHERE EXISTS(SELECT 1 FROM draw_campaign WHERE generation=?) RETURNING id').bind(await digest(token),current.generation).first();
+          if(!created && (await db.prepare(SELECT).first()).generation!==current.generation) return resetConflict();
+          headers['Set-Cookie']=cookie(VISITOR_COOKIE,token,31536000);
+        }
+        const stored=requestId && await db.prepare('SELECT result FROM draw_mystery_visitors WHERE id=?').bind(await digest(`${token}:${current.generation}:${requestId.toLowerCase()}`)).first();
+        return json({result:stored?.result?JSON.parse(stored.result):null,generation:current.generation},200,headers);
       }
-      if(!visitor && visitorId) return resetConflict();
+      if(!visitor && /^[a-f0-9]{64}$/.test(token || '')) return resetConflict();
       if(!visitor) return json({error:'请允许本站 Cookie，并刷新页面后再试',code:'VISITOR_REQUIRED'},401);
     }
     if(path === '/draw/api/draw') {
-      if(visitor.result) return json({...current,...JSON.parse(visitor.result),alreadyDrawn:true});
+      const input=await body(request);
+      if(!validRequestId(input?.requestId) || !Number.isSafeInteger(input.generation)) return json({error:'缺少有效的活动或抽奖编号'},400);
+      if(input.generation!==current.generation) return resetConflict();
+      const requestId=input.requestId.toLowerCase(), ticketId=await digest(`${token}:${current.generation}:${requestId}`);
+      const existing=await db.prepare('SELECT result FROM draw_mystery_visitors WHERE id=?').bind(ticketId).first();
+      if(existing?.result) return json({...current,...JSON.parse(existing.result),alreadyDrawn:true});
       if(!current.config.activityEnabled) return json({error:'活动已暂停，请稍后再来',code:'PAUSED',...current},409);
       const winner = pickDrawGift(current.config,pick), time=Date.now();
-      const result = gift=>JSON.stringify({winner:gift,time,showQuantity:false,generation:current.generation});
-      // One SQLite write decides both anonymous eligibility and global availability.
-      // A unique partial index additionally makes a second grand-prize row impossible.
-      const claimed = await db.prepare(`UPDATE draw_mystery_visitors SET result = CASE WHEN ? AND NOT ${GRAND_AWARDED} THEN ? ELSE ? END WHERE id = ? AND result IS NULL AND EXISTS(SELECT 1 FROM draw_campaign WHERE generation=?) AND EXISTS(SELECT 1 FROM draw_config WHERE revision=?) RETURNING result`)
-        .bind(winner.id==='grand'?1:0,result(current.config.gifts[0]),result(current.config.gifts[1]),visitorId,current.generation,current.revision).first();
-      const stored = claimed || await db.prepare('SELECT result FROM draw_mystery_visitors WHERE id = ?').bind(visitorId).first();
+      const result = gift=>JSON.stringify({winner:gift,time,requestId,showQuantity:false,generation:current.generation});
+      // Each operation gets its own immutable receipt; retries cannot consume another prize.
+      // The same atomic insert and unique index retain the global one-grand limit.
+      const claimed = await db.prepare(`INSERT INTO draw_mystery_visitors(id,result) SELECT ?,CASE WHEN ? AND NOT ${GRAND_AWARDED} THEN ? ELSE ? END WHERE EXISTS(SELECT 1 FROM draw_campaign WHERE generation=?) AND EXISTS(SELECT 1 FROM draw_config WHERE revision=?) ON CONFLICT(id) DO NOTHING RETURNING result`)
+        .bind(ticketId,winner.id==='grand'?1:0,result(current.config.gifts[0]),result(current.config.gifts[1]),current.generation,current.revision).first();
+      const stored = claimed || await db.prepare('SELECT result FROM draw_mystery_visitors WHERE id = ?').bind(ticketId).first();
       const latest=data(await db.prepare(SELECT).first());
-      if(latest.generation!==current.generation || !stored) return resetConflict();
-      if(!stored.result) return json({error:'活动设置已更新，请重新同步后再抽奖',code:'CONFIG_CHANGED',...latest},409);
+      if(latest.generation!==current.generation) return resetConflict();
+      if(!stored?.result) return json({error:'活动设置已更新，请重新同步后再抽奖',code:'CONFIG_CHANGED',...latest},409);
       return json({...latest,...JSON.parse(stored.result),alreadyDrawn:!claimed});
     }
     const etag = `"draw-mystery-v2-${current.revision}-${Number(current.grandAwarded)}"`;

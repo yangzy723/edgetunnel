@@ -1,4 +1,4 @@
-"""Responsive mystery awards, fixed rules, private receipts and administration."""
+"""Responsive mystery awards, same-phone repeat draws, receipt recovery and administration."""
 import json, os, subprocess, tempfile
 from pathlib import Path
 from urllib.parse import urlparse
@@ -23,10 +23,12 @@ with sync_playwright() as p:
     page.goto('https://draw.test/draw')
     page.locator('.brand-logo').evaluate('image=>image.decode()')
     expect(page.locator('.prize-card')).to_have_count(2)
-    expect(page.locator('[data-id=grand] .prize-chance')).to_have_text('2% 中奖机会')
-    expect(page.locator('[data-id=small] .prize-chance')).to_have_text('98% 中奖机会')
+    expect(page.locator('[data-id=grand] .prize-chance')).to_have_text('限量 1 份')
+    expect(page.locator('[data-id=small] .prize-chance')).to_have_text('现场揭晓')
     assert not page.locator('.product-photo').count()
     assert '维达' not in page.locator('body').inner_text()
+    assert page.locator('main').inner_text().find('Cookie')==-1
+    assert not page.locator('.rules,#stage-note').count()
     page.screenshot(path=str(previews/'draw-desktop.png'),full_page=True,animations='disabled')
     # Simulate an early frame and prove that a grand result is not spoiled before reveal.
     page.emulate_media(reduced_motion='no-preference')
@@ -40,23 +42,23 @@ with sync_playwright() as p:
     backend.page.evaluate("() => {crypto.getRandomValues=array=>{if(array instanceof Uint32Array){array[0]=0;return array;}return originalRandom(array);};}")
     page.locator('#draw-button').click()
     page.wait_for_function('drawing')
-    expect(page.locator('[data-id=grand] .prize-chance')).to_have_text('2% 中奖机会')
+    expect(page.locator('[data-id=grand] .prize-chance')).to_have_text('限量 1 份')
     page.evaluate("document.getElementById('draw-button').click()")
     page.wait_for_function('!drawing && history.length===1')
     expect(page.locator('#result-title')).to_have_text('神秘大奖')
     expect(page.locator('.prize-card.winner h3')).to_have_text('神秘大奖')
-    expect(page.locator('[data-id=grand] .prize-chance')).to_have_text('已揭晓')
+    expect(page.locator('[data-id=grand] .prize-chance')).to_have_text('已抽出')
     page.reload()
     expect(page.locator('#result-title')).to_have_text('神秘大奖')
-    expect(page.locator('#draw-button')).to_be_disabled()
-    # All later attempts fall back to small, even when the random ticket requests grand.
-    page.context.clear_cookies(name='__Host-draw_visitor')
-    page.reload()
     expect(page.locator('#draw-button')).to_be_enabled()
+    expect(page.locator('#draw-label')).to_have_text('再抽一次')
+    # All later attempts fall back to small, even when the random ticket requests grand.
+    cookie_before=page.context.cookies()
     page.locator('#draw-button').click()
     page.wait_for_function('!drawing && history.length===2')
     expect(page.locator('#result-title')).to_have_text('神秘小奖')
-    expect(page.locator('[data-id=small] .prize-chance')).to_have_text('100% 中奖机会')
+    expect(page.locator('[data-id=small] .prize-chance')).to_have_text('现场揭晓')
+    assert page.context.cookies()==cookie_before
     page.emulate_media(reduced_motion='reduce')
     # Management only controls activity availability; cancelled changes stay local.
     page.locator('#open-settings').click()
@@ -91,7 +93,7 @@ with sync_playwright() as p:
     for width in (320,390,768,1440):
         page.context.clear_cookies(name='__Host-draw_visitor')
         page.set_viewport_size({'width':width,'height':1000})
-        page.evaluate('localStorage.removeItem(HISTORY_KEY)')
+        page.evaluate('localStorage.removeItem(HISTORY_KEY);localStorage.removeItem(DRAW_REQUEST_KEY)')
         page.reload()
         expect(page.locator('#draw-button')).to_be_enabled()
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
@@ -123,4 +125,4 @@ with sync_playwright() as p:
         if width==390:page.screenshot(path=str(previews/'draw-result.png'),full_page=True,animations='disabled')
     assert not errors,errors
     backend.close();browser.close()
-print('PASS: mystery awards; concealed reveal; single grand fallback; private receipt recovery; fixed admin rules; failed-save draft; pause/reopen; 320/390/768/1440 layouts; stable normal/reduced motion')
+print('PASS: mystery awards; concealed reveal; single grand fallback; same-phone repeats; receipt recovery; admin controls; failed-save draft; pause/reopen; 320/390/768/1440 layouts; stable normal/reduced motion')

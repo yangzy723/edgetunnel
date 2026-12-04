@@ -57,17 +57,17 @@ with sync_playwright() as p:
     # A server-completed draw with a lost response is recovered by the next poll.
     def lost_response(route):
         calls.append('/draw/api/draw')
-        backend.request('draw','POST',headers=route.request.all_headers())
+        backend.request('draw','POST',json.loads(route.request.post_data),route.request.all_headers())
         route.fulfill(status=503,json={'error':'response lost'})
     page.route('**/draw/api/draw',lost_response)
     page.locator('#draw-button').click()
     expect(page.locator('#retry-sync')).to_be_visible()
     before=len(calls)
     page.clock.fast_forward(75000);page.evaluate('syncTask')
-    expect(page.locator('#draw-label')).to_have_text('已参与抽奖')
+    expect(page.locator('#draw-label')).to_have_text('再抽一次')
     assert calls[before:]==['/draw/api/config','/draw/api/participation']
     # Completed participants poll only shared state, so an administrator's reset
-    # can restore their eligibility without repeatedly reading private results.
+    # can clear the previous campaign without repeatedly reading individual results.
     for _ in range(10):
         before=len(calls)
         page.clock.fast_forward(75000);page.evaluate('syncTask')
@@ -76,7 +76,7 @@ with sync_playwright() as p:
         page.evaluate("window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'))")
         page.clock.fast_forward(300);page.evaluate('syncTask')
         assert calls[before:]==['/draw/api/config'],calls[before:]
-    expect(page.locator('#draw-button')).to_be_disabled()
+    expect(page.locator('#draw-button')).to_be_enabled()
     # Administrators can still explicitly load fresh settings after participating.
     page.locator('#open-settings').click()
     page.locator('#admin-password').fill('test-only-secret')
@@ -85,4 +85,4 @@ with sync_playwright() as p:
     assert '/draw/api/config' in calls[before:]
     assert not errors,errors
     backend.close();browser.close()
-print('PASS: 60–75s shared polling; hidden pages make no polls; completed visitors detect resets without private reads; foreground coalescing; lost-response recovery; management after participation')
+print('PASS: 60–75s shared polling; hidden pages make no polls; drawn pages detect resets without receipt reads; foreground coalescing; lost-response recovery; management after participation')

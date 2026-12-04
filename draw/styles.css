@@ -139,3 +139,27 @@ body{background:radial-gradient(900px circle at 88% -4%,#dfeafc 0,transparent 52
 #settings-form:has(#reset-confirmation:not([hidden])) #reset-activity{display:none}
 @media(max-width:760px){.prize-card{min-height:250px;padding:20px 9px}.prize-tier{font-size:7px;letter-spacing:1px}.prize-card .prize-art{height:120px;margin:10px 0}.prize-card .prize-art svg{height:110px;width:110px}.prize-card h3{font-size:21px}.prize-card p{font-size:10px}.prize-chance{font-size:10px;padding:5px 10px;margin-top:13px}}
 @media(max-width:360px){.prize-tier{font-size:6px}.prize-card{padding:18px 6px}.prize-card h3{font-size:20px}.prize-card p{font-size:9px}.prize-card .prize-art svg{width:100px;height:100px}}
+
+/* A compact event layout keeps the next draw within easy reach. */
+.intro{padding-bottom:30px}
+.prize-grid{align-content:stretch}
+.prizes-panel>.section-heading{margin-bottom:20px}
+.stage{padding-bottom:30px}
+.prize-card{min-height:300px}
+.prize-chance{min-width:86px;text-align:center}
+.activity-toggle{margin-top:22px}
+#auth-form .password-field{margin-top:24px}
+.result:has(#result-detail:empty){padding-bottom:8px}
+@media(max-width:760px){
+  .intro{padding-top:20px;padding-bottom:23px}
+  .stage{padding-bottom:24px}
+  .stage-art{height:170px}
+  #hero-art{width:155px;height:155px}
+  .orbit-one{width:156px;height:156px}.orbit-two{width:205px;height:205px}
+  .result{height:91px}
+  .prizes-panel>.section-heading{margin-bottom:14px}
+  .prize-card{min-height:218px}
+  .prize-card .prize-art{margin:0 0 7px;height:110px}
+  .prize-card .prize-art svg{height:105px;width:105px}
+  .draw-layout{gap:24px}
+}

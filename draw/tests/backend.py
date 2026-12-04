@@ -1,6 +1,7 @@
 """Run the real Worker API against SQLite and a runtime secret test binding."""
 import json
 import sqlite3
+import uuid
 from functools import partial
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from threading import Thread
@@ -65,6 +66,11 @@ class Backend:
                               json.loads(request.post_data) if request.post_data else None, request.all_headers())
         route.fulfill(status=result['status'], headers=result['headers'],
                       body='' if result['data'] is None else json.dumps(result['data']))
+    def draw(self, cookie, request_id=None, generation=None):
+        payload={'requestId':request_id or str(uuid.uuid4()),'generation':generation or self.request()['data']['generation']}
+        return self.request('draw','POST',payload,{'Cookie':cookie,'Content-Type':'application/json'})
+    def receipt(self, cookie, request_id):
+        return self.request('participation?requestId='+request_id,headers={'Cookie':cookie})
     def close(self):
         self.page.close()
         self.server.shutdown()

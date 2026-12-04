@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#123fa0">
-<meta name="description" content="兴享好礼，一份幸运，一份心意。每名参与用户限抽一次，开启今日惊喜。">
+<meta name="description" content="兴享好礼 · 幸运抽奖">
 <title>兴享好礼 · 幸运抽奖</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='12' fill='%23123fa0'/%3E%3Ctext x='20' y='28' text-anchor='middle' font-size='26' fill='white'%3E礼%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="/draw/styles.css">
@@ -17,49 +17,41 @@
 </header>
 <main class="wrap">
   <section class="intro" aria-labelledby="page-title">
-    <div><p class="eyebrow"><span></span> A LITTLE LUCK, A LOVELY DAY</p><h1 id="page-title">兴享好礼<span>，</span>幸运有你<span>。</span></h1><p class="intro-copy">把一份小惊喜，装进今天的好心情。</p></div>
-    <div class="intro-seal" aria-hidden="true"><span>GOOD THINGS</span><b>好礼<br>相伴</b><span>COME YOUR WAY</span></div>
+    <div><p class="eyebrow"><span></span> 心意礼遇</p><h1 id="page-title">兴享好礼<span>，</span>幸运有你</h1></div>
   </section>
   <div class="cloud-status" role="status"><span id="cloud-message">好礼准备中…</span><button type="button" id="retry-sync" hidden>重试</button></div>
   <div class="draw-layout">
     <section class="stage" aria-labelledby="stage-heading">
-      <div class="stage-top"><span id="stage-heading">你的幸运时刻</span><span class="stage-tag"><i></i><span id="stage-status">期待你的幸运</span></span></div>
+      <div class="stage-top"><span id="stage-heading">幸运抽奖</span><span class="stage-tag"><i></i><span id="stage-status">准备中</span></span></div>
       <div class="stage-art" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><span class="spark spark-one">✦</span><span class="spark spark-two">✧</span><span class="spark spark-three">✦</span><div id="hero-art"></div><div class="art-platform"></div></div>
-      <div class="result" aria-live="polite" aria-atomic="true"><p id="result-kicker">一份幸运 · 一份心意</p><h2 id="result-title">下一份惊喜，属于你</h2><p id="result-detail">点击下方按钮，开启你的专属好礼</p></div>
-      <button class="draw-button" id="draw-button"><span aria-hidden="true">✦</span><span id="draw-label">开启幸运</span><span aria-hidden="true">↗</span></button>
-      <p class="stage-note" id="stage-note">每名参与用户限抽一次</p>
+      <div class="result" aria-live="polite" aria-atomic="true"><p id="result-kicker">幸运抽奖</p><h2 id="result-title">开启今日好礼</h2><p id="result-detail"></p></div>
+      <button class="draw-button" id="draw-button" disabled><span aria-hidden="true">✦</span><span id="draw-label">开始抽奖</span><span aria-hidden="true">↗</span></button>
     </section>
     <section class="prizes-panel" aria-labelledby="prizes-heading">
-      <div class="section-heading"><div><p class="eyebrow">A SECRET TO UNWRAP</p><h2 id="prizes-heading">神秘好礼<span id="prize-count">两份神秘心意</span></h2></div></div>
-      <p class="section-copy">奖品内容将在活动现场揭晓。</p>
+      <div class="section-heading"><h2 id="prizes-heading">本场好礼</h2></div>
       <div class="prize-grid" id="prize-grid"></div>
       <div class="pool-empty" id="pool-empty" hidden><span aria-hidden="true">✧</span><h3>好礼正在准备中</h3><p>惊喜即将就位，敬请期待。</p><button class="secondary" id="empty-settings">活动管理</button></div>
-      <div class="collection-foot"><span><i></i> <span id="grand-message">神秘大奖全场仅 1 份</span></span><span>每人限抽一次</span></div>
     </section>
   </div>
-  <section class="history" aria-labelledby="history-heading"><div class="history-heading"><h2 id="history-heading">幸运留影 <span>LUCKY MOMENTS</span></h2><span>你的记录 · 仅自己可见</span></div><div id="history-list" class="history-list"><p class="history-empty">第一份幸运，等你来开启。</p></div></section>
-  <details class="rules"><summary>活动规则 <span aria-hidden="true">＋</span></summary><p>每名参与用户限抽一次。<span id="rules-probability">神秘大奖概率为 2%，神秘小奖为 98%。</span>大奖每场仅 1 份，抽中后，其余参与者均获得神秘小奖。抽奖结束后，可在本页查看结果，奖品内容及领取安排以活动现场为准。</p></details>
+  <section class="history" aria-labelledby="history-heading"><div class="history-heading"><h2 id="history-heading">最近记录</h2></div><div id="history-list" class="history-list"><p class="history-empty">暂无记录</p></div></section>
 </main>
-<footer class="wrap"><span>兴享好礼 · 让美好发生</span><span>EVERYDAY, A LITTLE MORE JOY.</span></footer>
+<footer class="wrap"><span>兴业银行 · 心意礼遇</span></footer>
 <dialog id="settings" aria-labelledby="settings-title">
   <form id="settings-form">
-    <div class="dialog-heading"><div><p class="eyebrow">ACTIVITY MANAGEMENT</p><h2 id="settings-title">活动管理</h2></div><button class="close-button" id="close-settings" type="button" aria-label="关闭活动设置">×</button></div>
-    <p class="dialog-intro">调整中奖概率或管理本场活动。每场神秘大奖仍限 1 份。</p>
-    <label class="activity-toggle"><input type="checkbox" id="activity-enabled"> 开放抽奖<span>关闭后，所有设备暂停抽奖</span></label>
+    <div class="dialog-heading"><h2 id="settings-title">活动管理</h2><button class="close-button" id="close-settings" type="button" aria-label="关闭活动设置">×</button></div>
+    <label class="activity-toggle"><input type="checkbox" id="activity-enabled"> 开放抽奖</label>
     <div class="award-status"><span>神秘大奖 · 全场限 1 份</span><strong id="grand-status">正在读取…</strong></div>
     <div class="probability-settings"><label for="grand-probability">神秘大奖概率<div class="probability-input"><input id="grand-probability" type="number" inputmode="decimal" min="0" max="100" step="0.01" value="2" required><span>%</span></div></label><div class="small-probability"><span>神秘小奖概率</span><strong id="small-probability">98%</strong></div></div>
-    <p class="settings-hint">两项合计为 100%。调整概率不会恢复已经发出的大奖。</p>
-    <p class="save-scope">保存设置后生效。暂停后重新开启不会恢复大奖名额或参与机会。</p>
+    <p class="settings-hint">大奖抽出后不再发放；调整概率不会恢复名额。</p>
     <p id="settings-error" class="error" role="alert" hidden></p>
     <button type="button" id="reload-settings" class="secondary" hidden>加载云端最新版（放弃本次修改）</button>
     <button type="button" id="reauth" class="secondary" hidden>重新验证密码，保留修改</button>
-    <section class="reset-section"><div><h3>重置活动</h3><p>清空中奖记录，恢复所有参与机会和 1 份大奖名额；保留已保存的开关与概率设置。</p></div><button type="button" id="reset-activity" class="reset-button">重置活动</button><div id="reset-confirmation" class="reset-confirmation" hidden><strong>确定重置本场活动？</strong><p>所有参与者都将可以重新抽奖。原中奖记录会被清空，此操作无法撤销。</p><div><button type="button" id="cancel-reset" class="secondary">取消</button><button type="button" id="confirm-reset" class="reset-button">确认重置</button></div></div></section>
+    <section class="reset-section"><div><h3>重置活动</h3><p>清空本场记录，恢复 1 份大奖名额。保留已保存的概率与开关设置。</p></div><button type="button" id="reset-activity" class="reset-button">重置活动</button><div id="reset-confirmation" class="reset-confirmation" hidden><strong>确定重置本场活动？</strong><p>中奖记录将清空，大奖名额将恢复。此操作无法撤销。</p><div><button type="button" id="cancel-reset" class="secondary">取消</button><button type="button" id="confirm-reset" class="reset-button">确认重置</button></div></div></section>
     <div class="dialog-footer"><button type="button" class="secondary" id="cancel-settings">取消</button><button type="submit" class="save-button">保存设置</button></div>
   </form>
 </dialog>
 <dialog id="auth-dialog" aria-labelledby="auth-title"><form id="auth-form">
-  <div class="dialog-heading"><div><p class="eyebrow">ACTIVITY MANAGEMENT</p><h2 id="auth-title">验证管理密码</h2></div><button class="close-button" id="cancel-auth" type="button" aria-label="取消验证">×</button></div>
-  <p class="dialog-intro">礼品设置会影响所有参与者，请先验证管理权限。</p>
+  <div class="dialog-heading"><h2 id="auth-title">活动管理</h2><button class="close-button" id="cancel-auth" type="button" aria-label="取消验证">×</button></div>
   <label class="password-field">管理密码<input id="admin-password" type="password" autocomplete="current-password" maxlength="256" required></label>
   <p id="auth-error" class="error" role="alert" hidden></p>
   <div class="dialog-footer"><button class="save-button" type="submit">验证并继续</button></div>

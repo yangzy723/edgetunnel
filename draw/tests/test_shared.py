@@ -1,5 +1,5 @@
-"""Real SQLite: globally unique grand award, anonymous eligibility and shared controls."""
-import hashlib, json, os, sqlite3, subprocess
+"""Real SQLite: globally unique grand award, repeatable draws and shared controls."""
+import hashlib, json, os, sqlite3, subprocess, uuid
 from pathlib import Path
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright, expect
@@ -52,22 +52,23 @@ with sync_playwright() as p:
         response=api('participation')
         assert all(flag in response['headers']['set-cookie'] for flag in ['HttpOnly','Secure','SameSite=Strict'])
         return response['headers']['set-cookie'].split(';')[0]
-    def concurrent(cookies):
-        return backend.page.evaluate("""async cookies=>Promise.all(cookies.map(async cookie=>{
-          const request=new Request('https://draw.test/draw/api/draw',{method:'POST'});
-          Object.defineProperty(request,'headers',{value:new Headers({Cookie:cookie})});
+    def concurrent(cookies, request_id=None):
+        generation=api()['data']['generation']
+        return backend.page.evaluate("""async operations=>Promise.all(operations.map(async ({cookie,payload})=>{
+          const request=new Request('https://draw.test/draw/api/draw',{method:'POST',body:JSON.stringify(payload)});
+          Object.defineProperty(request,'headers',{value:new Headers({Cookie:cookie,'Content-Type':'application/json'})});
           const response=await api(request,env);
           return {status:response.status,...await response.json()};
-        }))""",cookies)
+        }))""",[{'cookie':cookie,'payload':{'requestId':request_id or str(uuid.uuid4()),'generation':generation}} for cookie in cookies])
     # Same credential: one successful claim, all retries receive the exact same result.
     backend.page.evaluate("() => {crypto.getRandomValues=array=>{if(array instanceof Uint32Array){array[0]=9999;return array;}return originalRandom(array);};}")
-    first=visitor();results=concurrent([first]*8)
+    first=visitor();results=concurrent([first]*8,str(uuid.uuid4()))
     assert all(r['status']==200 for r in results)
     assert sum(not r['alreadyDrawn'] for r in results)==1
     assert all((r['winner'],r['time'])==(results[0]['winner'],results[0]['time']) for r in results)
-    # Thirty independent visitors all roll a grand ticket at the same time.
-    # Exactly one wins grand; every other visitor receives small, without errors.
-    tickets=[visitor() for _ in range(30)]
+    # The SAME phone can start thirty distinct draws, including concurrent requests.
+    # Exactly one wins grand; all later operations receive small, without rotating cookies.
+    tickets=[first]*30
     before_tag=api()['headers']['etag']
     backend.page.evaluate("() => {crypto.getRandomValues=array=>{if(array instanceof Uint32Array){array[0]=0;return array;}return originalRandom(array);};}")
     results=concurrent(tickets)
@@ -76,8 +77,8 @@ with sync_playwright() as p:
     assert sum(r['winner']['id']=='small' for r in results)==29
     grand_index=next(i for i,r in enumerate(results) if r['winner']['id']=='grand')
     original=results[grand_index]
-    assert all(r['winner']==original['winner'] and r['time']==original['time'] and r['alreadyDrawn'] for r in concurrent([tickets[grand_index]]*8))
-    assert api('participation',headers={'Cookie':tickets[grand_index]})['data']['result']['winner']['id']=='grand'
+    assert all(r['winner']==original['winner'] and r['time']==original['time'] and r['alreadyDrawn'] for r in concurrent([tickets[grand_index]]*8,original['requestId']))
+    assert backend.receipt(tickets[grand_index],original['requestId'])['data']['result']['winner']['id']=='grand'
     assert api('participation')['data']['result'] is None
     shared=api(headers={'If-None-Match':before_tag})
     assert shared['status']==200 and shared['data']['grandAwarded'] and shared['headers']['etag']!=before_tag
@@ -96,8 +97,15 @@ with sync_playwright() as p:
     saved=api(method='PUT',data=current,headers=auth)['data']
     assert saved['grandAwarded'] and saved['config']['gifts'][0]['weight']==200
     assert saved['config']['gifts'][0]['name']=='神秘大奖'
-    assert api('draw','POST',headers={'Cookie':visitor()})['data']['winner']['id']=='small'
-    # Shared activity settings and private receipts in two actual browser contexts.
+    assert backend.draw(visitor())['data']['winner']['id']=='small'
+    # Legacy per-visitor results do not prevent another draw or disappear on upgrade.
+    legacy_cookie='a'*64
+    backend.connection.execute('INSERT INTO draw_mystery_visitors VALUES(?,?)',[hashlib.sha256(legacy_cookie.encode()).hexdigest(),json.dumps(next(r for r in results if r['winner']['id']=='small'))])
+    backend.connection.commit()
+    assert backend.draw('__Host-draw_visitor='+legacy_cookie)['status']==200
+    assert api('draw','POST',{'generation':1,'requestId':'bad'},{'Cookie':first,'Content-Type':'application/json'})['status']==400
+    assert backend.receipt(visitor(),original['requestId'])['data']['result'] is None
+    # Shared activity settings and device-local history in two actual browser contexts.
     contexts=[browser.new_context(reduced_motion='reduce') for _ in range(2)]
     errors=[]
     def serve(route):
@@ -141,29 +149,43 @@ with sync_playwright() as p:
     a.reload();expect(a.locator('.history-item')).to_have_count(1)
     expect(a.locator('#result-title')).to_have_text('神秘小奖')
     tab=contexts[0].new_page();tab.goto('https://draw.test/draw')
-    expect(tab.locator('#draw-button')).to_be_disabled()
+    expect(tab.locator('#draw-button')).to_be_enabled()
     expect(tab.locator('#result-title')).to_have_text('神秘小奖')
     # A response lost after committing is recovered without another draw.
     recovery=browser.new_context(reduced_motion='reduce');recovery.route('https://draw.test/**',serve)
     lost=recovery.new_page();lost.goto('https://draw.test/draw')
     expect(lost.locator('#draw-button')).to_be_enabled()
     def lose(route):
-        backend.request('draw','POST',headers=route.request.all_headers())
+        backend.request('draw','POST',json.loads(route.request.post_data),route.request.all_headers())
         route.fulfill(status=503,json={'error':'response lost'})
     lost.route('**/draw/api/draw',lose)
     lost.locator('#draw-button').click();expect(lost.locator('#retry-sync')).to_be_visible()
-    lost.reload();expect(lost.locator('#draw-label')).to_have_text('已参与抽奖')
+    lost.reload();expect(lost.locator('#draw-label')).to_have_text('再抽一次')
     expect(lost.locator('.history-item')).to_have_count(1)
+    lost.unroute('**/draw/api/draw')
+    lost.locator('#draw-button').click();expect(lost.locator('.history-item')).to_have_count(2)
+    # A request lost BEFORE committing retries the same operation, including after reload.
+    lost.route('**/draw/api/draw',lambda route:route.fulfill(status=503,json={'error':'offline'}))
+    lost.locator('#draw-button').click();expect(lost.locator('#retry-sync')).to_be_visible()
+    pending=lost.evaluate('drawRequest.requestId')
+    before=backend.connection.execute('SELECT COUNT(result) FROM draw_mystery_visitors').fetchone()[0]
+    lost.reload();expect(lost.locator('#draw-label')).to_have_text('重试抽奖')
+    assert lost.evaluate('drawRequest.requestId')==pending
+    expect(lost.locator('#draw-button')).to_be_enabled()
+    lost.unroute('**/draw/api/draw')
+    lost.locator('#draw-button').click();expect(lost.locator('.history-item')).to_have_count(3)
+    assert lost.evaluate('receipt.requestId')==pending
+    assert backend.connection.execute('SELECT COUNT(result) FROM draw_mystery_visitors').fetchone()[0]==before+1
     # Pause is authoritative even for an already open, stale page.
     current=api()['data'];current['config']['activityEnabled']=False
     assert api(method='PUT',data=current,headers=auth)['status']==200
     b.locator('#draw-button').click();expect(b.locator('#toast')).to_contain_text('暂停')
     assert api()['data']['grandAwarded']
-    assert api('draw','POST',headers={'Cookie':tickets[grand_index]})['data']['winner']['id']=='grand'
+    assert backend.draw(tickets[grand_index],original['requestId'])['data']['winner']['id']=='grand'
     assert set(api()['data'])=={'config','revision','updatedAt','grandAwarded','generation'}
     # No offline or local-storage fallback may generate an award.
     b.route('**/draw/api/config',lambda route:route.fulfill(status=503,json={'error':'offline'}))
     b.reload();expect(b.locator('#retry-sync')).to_be_visible();expect(b.locator('#draw-button')).to_be_disabled()
     assert not errors,errors
     backend.close();browser.close()
-print('PASS: SQLite global one-grand constraint; 30 concurrent grand tickets; anonymous retry idempotency; legacy isolation; primary state; auth/rotation/throttle; CAS and reauth drafts; pause; private receipts; lost-response recovery; offline safety')
+print('PASS: SQLite global one-grand constraint; 30 same-cookie concurrent grand tickets; per-operation retry idempotency; legacy isolation; primary state; auth/rotation/throttle; CAS and reauth drafts; pause; scoped receipts; pre/post-commit recovery; offline safety')

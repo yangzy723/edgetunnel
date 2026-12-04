@@ -3,17 +3,18 @@ import { validateDrawConfig } from './model.js';
 const $ = id => document.getElementById(id);
 const HISTORY_KEY = 'cib-draw-mystery-history-v1';
 const HISTORY_GENERATION_KEY = HISTORY_KEY+'-generation';
+const DRAW_REQUEST_KEY = 'cib-draw-request-v1';
 const probability = bps => `${Number((bps/100).toFixed(2))}%`;
 const illustrations = {grand: '<path d="m29 72 55 22 51-26v63l-51 26-55-23Z" fill="#dcbd7f"/><path d="m84 94 51-26v63l-51 26Z" fill="#b98e4e"/><path d="m24 58 53-24 64 23-57 28Z" fill="#f5e4bb"/><path d="m24 58 60 27v20L24 79Z" fill="#e8cd99"/><path d="m84 85 57-28v21l-57 27Z" fill="#c9a56c"/><path d="m48 47 57 27v72l14-7V67L62 41Z" fill="#f9f0dc"/><path d="m111 47-57 26v71l14 6V79l57-26Z" fill="#fff5df"/><path d="M81 50C35 48 39 6 61 20c14 9 20 30 20 30Z" fill="#f8e7c3" stroke="#d0ab6d" stroke-width="2"/><path d="M82 50c4-42 35-49 36-28 1 19-36 28-36 28Z" fill="#ffefd0" stroke="#d0ab6d" stroke-width="2"/><ellipse cx="82" cy="49" rx="9" ry="7" fill="#e7c386"/>',gift: '<path d="m29 72 55 22 51-26v63l-51 26-55-23Z" fill="#a9c5ee"/><path d="m84 94 51-26v63l-51 26Z" fill="#5f8bc8"/><path d="m24 58 53-24 64 23-57 28Z" fill="#e0edff"/><path d="m24 58 60 27v20L24 79Z" fill="#bcd4f4"/><path d="m84 85 57-28v21l-57 27Z" fill="#87adde"/><path d="m48 47 57 27v72l14-7V67L62 41Z" fill="#eff6ff"/><path d="m111 47-57 26v71l14 6V79l57-26Z" fill="#f6faff"/><path d="M81 50C35 48 39 6 61 20c14 9 20 30 20 30Z" fill="#d4e5fb" stroke="#80a8d9" stroke-width="2"/><path d="M82 50c4-42 35-49 36-28 1 19-36 28-36 28Z" fill="#edf5ff" stroke="#80a8d9" stroke-width="2"/><ellipse cx="82" cy="49" rx="9" ry="7" fill="#a5c5ee"/>'};
 
 let config = {activityEnabled:false,showQuantity:true,gifts:[]}, history = [], drawing = false, toastTimer;
 
 let receipt = null, participationReady = false, grandAwarded = false;
-let generation = 0, historyGeneration = 1, resetRequest = null;
+let generation = 0, historyGeneration = 1, resetRequest = null, drawRequest = null;
 let revision = 0, cloudReady = false, starting = false, saving = false, openingSettings = false;
 let syncController, syncEpoch = 0, syncTask, editorRevision = 0;
 function controls() {
-  $('draw-button').disabled = drawing || starting || saving || openingSettings || !cloudReady || !participationReady || !!receipt || !config.activityEnabled || !config.gifts.some(g=>g.enabled);
+  $('draw-button').disabled = drawing || starting || saving || openingSettings || !cloudReady || !participationReady || !config.activityEnabled || !config.gifts.some(g=>g.enabled);
   $('open-settings').disabled = drawing || starting || saving || openingSettings;
 }
 function cloudStatus(message, failed=false) {
@@ -39,6 +40,7 @@ function snapshot(value) {
   const next=validateDrawConfig(value.config), changed=value.revision!==revision || !cloudReady || grandAwarded!==!!value.grandAwarded || generation!==nextGeneration;
   if(generation!==nextGeneration) {
     receipt=null; participationReady=false;
+    if(drawRequest && drawRequest.generation!==nextGeneration) setDrawRequest(null);
     if(historyGeneration!==nextGeneration) {
       history=[]; renderHistory();
       try { localStorage.removeItem(HISTORY_KEY); } catch(_) {}
@@ -64,10 +66,9 @@ async function syncConfig(force=false, checkParticipation=true) {
       const value=await api('config',{signal:controller.signal,headers:cloudReady?{'If-None-Match':`"draw-mystery-v2-${revision}-${Number(grandAwarded)}"`}:{}});
       if(epoch!==syncEpoch) return;
       if(value) snapshot(value);
-      // Completed participants still check the campaign, but only fetch their
-      // receipt again after a reset or when recovering an uncertain result.
-      if(checkParticipation&&!receipt || !participationReady || recovering) {
-        const loadParticipation=()=>api('participation',{signal:controller.signal});
+      // Keep the last operation across reloads and recover an uncertain response.
+      if(checkParticipation&&!receipt || !participationReady || recovering || drawRequest&&!receipt) {
+        const loadParticipation=()=>api('participation'+(drawRequest?'?requestId='+drawRequest.requestId:''),{signal:controller.signal});
         const participation=await (navigator.locks ? navigator.locks.request('draw-visitor',loadParticipation) : loadParticipation());
         if(epoch!==syncEpoch) return;
         if(participation.generation!==generation) {
@@ -96,6 +97,8 @@ function toast(message) {
   toastTimer = setTimeout(() => $('toast').hidden = true, 4500);
 }
 try {
+  const pending=JSON.parse(localStorage.getItem(DRAW_REQUEST_KEY) || 'null');
+  if(pending && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(pending.requestId) && Number.isSafeInteger(pending.generation)) drawRequest=pending;
   historyGeneration=Number(localStorage.getItem(HISTORY_GENERATION_KEY))||1;
   const saved = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
   if (!Array.isArray(saved)) throw Error();
@@ -103,6 +106,13 @@ try {
     Object.hasOwn(illustrations, item.icon) &&
     Number.isFinite(item.time) && !isNaN(new Date(item.time).getTime())).slice(0,12);
 } catch (_) { toast('未能读取本机记录，本次仍可正常抽奖。'); }
+function setDrawRequest(value) {
+  drawRequest=value;
+  try {
+    if(value) localStorage.setItem(DRAW_REQUEST_KEY,JSON.stringify(value));
+    else localStorage.removeItem(DRAW_REQUEST_KEY);
+  } catch(_) { toast('本机记录暂时无法保存'); }
+}
 function art(icon) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
   svg.setAttribute('viewBox','0 0 160 160'); svg.setAttribute('aria-hidden','true');
@@ -122,23 +132,19 @@ function renderPool() {
     const claimed=gift.id==='grand' && grandAwarded;
     card.classList.toggle('claimed',claimed);
     const picture = el('div','prize-art'); picture.append(art(gift.icon));
-    card.append(el('span','prize-tier',gift.id==='grand'?'THE GRAND PRIZE':'A LITTLE SURPRISE'),picture,
-      el('h3','',gift.name),el('p','',gift.note));
-    card.append(el('span','prize-chance',claimed?'已揭晓':probability(gift.id==='grand'?config.grandChanceBps:grandAwarded?10000:10000-config.grandChanceBps)+' 中奖机会'));
+    card.append(picture,el('h3','',gift.name));
+    card.append(el('span','prize-chance',gift.id==='grand'?(claimed?'已抽出':'限量 1 份'):'现场揭晓'));
     return card;
   }));
-  $('prize-count').textContent = '两份神秘心意';
   $('pool-empty').hidden = !!gifts.length;
   $('prize-grid').hidden = !gifts.length;
-  $('grand-message').textContent=grandAwarded?'神秘大奖已揭晓，小奖惊喜继续':'神秘大奖全场仅 1 份';
-  $('rules-probability').textContent=grandAwarded?'神秘大奖已揭晓，当前神秘小奖概率为 100%。':`神秘大奖概率为 ${probability(config.grandChanceBps)}，神秘小奖为 ${probability(10000-config.grandChanceBps)}。`;
   controls();
   resetResult();
 }
 function rememberResult(result) {
   if(result.generation!=null && result.generation!==generation) return;
-  const item={name:result.winner.name,icon:result.winner.icon,time:result.time};
-  if(!history.some(old=>old.time===item.time && old.name===item.name)) {
+  const item={name:result.winner.name,icon:result.winner.icon,time:result.time,requestId:result.requestId};
+  if(!history.some(old=>old.requestId&&item.requestId?old.requestId===item.requestId:old.time===item.time&&old.name===item.name)) {
     history.unshift(item); history=history.slice(0,12);
     try { localStorage.setItem(HISTORY_KEY,JSON.stringify(history)); }
     catch (_) { toast('结果已由云端保存，本机记录暂时无法保存。'); }
@@ -149,11 +155,11 @@ function showReceipt() {
   const winner=receipt.winner;
   document.querySelector('.stage').classList.add('won');
   $('hero-art').replaceChildren(art(winner.icon));
-  $('result-kicker').textContent='你的专属好礼 · 已参与';
+  $('result-kicker').textContent='恭喜抽中';
   $('result-title').textContent=winner.name;
-  $('result-detail').textContent=winner.note;
-  $('draw-label').textContent='已参与抽奖';
-  $('stage-status').textContent='好礼已揭晓';
+  $('result-detail').textContent='';
+  $('draw-label').textContent='再抽一次';
+  $('stage-status').textContent='已揭晓';
   for(const card of $('prize-grid').children) card.classList.toggle('winner',card.dataset.id===winner.id);
   controls();
 }
@@ -161,14 +167,14 @@ function resetResult() {
   if(receipt) { showReceipt(); return; }
   document.querySelector('.stage').classList.remove('won');
   $('hero-art').replaceChildren(art('gift'));
-  $('result-kicker').textContent = '一份幸运 · 一份心意';
-  $('result-title').textContent = '下一份惊喜，属于你';
-  $('result-detail').textContent = !cloudReady ? '正在准备好礼，请稍候' : !config.activityEnabled ? '活动暂时休息，期待下一份美好' : config.gifts.some(g => g.enabled) ? '点击下方按钮，开启你的专属好礼' : '好礼正在准备中，请稍后再来';
-  $('draw-label').textContent = '开启幸运';
-  $('stage-status').textContent=config.activityEnabled?'期待你的幸运':'期待再次相遇';
+  $('result-kicker').textContent = '幸运抽奖';
+  $('result-title').textContent = '开启今日好礼';
+  $('result-detail').textContent = !cloudReady ? '正在连接…' : !config.activityEnabled ? '活动暂未开放' : '';
+  $('draw-label').textContent = drawRequest?'重试抽奖':'开始抽奖';
+  $('stage-status').textContent=config.activityEnabled?'准备就绪':'暂未开放';
 }
 function renderHistory() {
-  if (!history.length) { $('history-list').replaceChildren(el('p','history-empty','第一份幸运，等你来开启。')); return; }
+  if (!history.length) { $('history-list').replaceChildren(el('p','history-empty','暂无记录')); return; }
   $('history-list').replaceChildren(...history.map(item => {
     const card = el('div','history-item'), copy = el('div');
     copy.append(el('b','',item.name),el('small','',[
@@ -188,17 +194,19 @@ function celebrate() {
   setTimeout(() => $('confetti').replaceChildren(),1400);
 }
 async function draw() {
-  if (drawing || starting || saving || openingSettings || !cloudReady || !participationReady || !!receipt || $('settings').open || $('auth-dialog').open) return;
-  starting=true; stopSync(); controls(); $('draw-label').textContent='正在开启幸运…';
+  if (drawing || starting || saving || openingSettings || !cloudReady || !participationReady || !config.activityEnabled || $('settings').open || $('auth-dialog').open) return;
+  if(receipt || !drawRequest) setDrawRequest({requestId:crypto.randomUUID(),generation});
+  receipt=null; resetResult();
+  starting=true; stopSync(); controls(); $('draw-label').textContent='正在抽奖…';
   let result;
   try {
-    result=await api('draw',{method:'POST'});
+    result=await api('draw',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(drawRequest)});
     snapshot(result.alreadyDrawn?result:{...result,grandAwarded});
     if(result.alreadyDrawn) { receipt=result; rememberResult(result); starting=false; showReceipt(); return; }
   } catch(error) {
     if(error.data?.config) snapshot(error.data);
     else { cloudReady=false; cloudStatus('暂未收到结果，请重试查看',true); }
-    starting=false; controls(); $('draw-label').textContent='开启幸运'; toast(error.message || '网络异常，请重试');
+    starting=false; controls(); $('draw-label').textContent='重试抽奖'; toast(error.message || '网络异常，请重试');
     if(error.data?.code==='RESET') syncConfig(true).catch(()=>{});
     return;
   }
@@ -212,11 +220,11 @@ async function draw() {
   resetResult(); drawing = true; stage.classList.add('drawing');
   cards.forEach(card => card.classList.remove('active','winner'));
   $('draw-button').disabled = true; $('open-settings').disabled = true;
-  $('draw-label').textContent = '好运正在赶来…';
-  $('stage-status').textContent='好运正在赶来';
-  $('result-kicker').textContent = '把期待，交给这一刻';
-  $('result-title').textContent = '你的好礼，即将揭晓';
-  $('result-detail').textContent = '每一份心意，都值得期待';
+  $('draw-label').textContent = '正在抽奖…';
+  $('stage-status').textContent='抽奖中';
+  $('result-kicker').textContent = '幸运抽奖';
+  $('result-title').textContent = '即将揭晓';
+  $('result-detail').textContent = '';
   const start = performance.now(), steps = gifts.length * 4 + index;
   let active = -1, frame, fallback, finished = false;
   const select = next => {
@@ -297,7 +305,7 @@ $('settings-form').onsubmit = async event => {
     const previous=fields.map(node=>node.disabled); fields.forEach(node=>node.disabled=true);
     try {
       const value=await api('config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:editorRevision,config:next})});
-      snapshot(value); $('settings').close(); toast('云端设置已保存，所有设备将同步更新');
+      snapshot(value); $('settings').close(); toast('设置已保存');
     } finally { fields.forEach((node,i)=>node.disabled=previous[i]); }
   } catch(error) {
     $('settings-error').textContent=error.message || '保存失败，你的修改仍保留在这里'; $('settings-error').hidden=false;
@@ -322,7 +330,7 @@ $('confirm-reset').onclick=async()=>{
     const value=await api('reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(resetRequest)});
     snapshot(value);
     await syncConfig(true);
-    fillSettings(); toast('活动已重置，所有参与者可以重新抽奖');
+    fillSettings(); toast('活动已重置');
   } catch(error) {
     $('settings-error').textContent=error.status?error.message:'暂未确认重置结果，请重试；重复请求不会重复重置';
     $('settings-error').hidden=false;
@@ -341,7 +349,7 @@ function autoSync(checkParticipation=false) {
   if(document.hidden) return;
   return syncConfig(false,checkParticipation);
 }
-// Stagger devices; completed participants only need shared reset detection.
+// Stagger shared-state checks and stop polling while the page is hidden.
 setInterval(()=>autoSync(),60000+Math.floor(Math.random()*15000));
 let foregroundTimer;
 function foregroundSync() {

@@ -25,9 +25,9 @@ with sync_playwright() as p:
         return api('reset','POST',payload,auth),payload
     backend.page.evaluate("() => {crypto.getRandomValues=array=>{if(array instanceof Uint32Array){array[0]=0;return array;}return originalRandom(array);};}")
     state=update(0);zero=visitor()
-    assert api('draw','POST',headers={'Cookie':zero})['data']['winner']['id']=='small'
-    state=update(10000);owner=visitor()
-    assert api('draw','POST',headers={'Cookie':owner})['data']['winner']['id']=='grand'
+    assert backend.draw(zero)['data']['winner']['id']=='small'
+    state=update(10000);owner=visitor();old_generation=state['generation']
+    assert backend.draw(owner)['data']['winner']['id']=='grand'
     assert update(375)['grandAwarded']
     before=api()['data']
     request={'revision':before['revision'],'requestId':str(uuid.uuid4())}
@@ -48,14 +48,14 @@ with sync_playwright() as p:
     assert state['generation']==before['generation']+1 and not state['grandAwarded']
     assert state['config']['grandChanceBps']==375 and state['config']['activityEnabled']
     assert backend.connection.execute('SELECT COUNT(*) FROM draw_mystery_visitors').fetchone()[0]==0
-    assert api('draw','POST',headers={'Cookie':owner})['data']['code']=='RESET'
+    assert backend.draw(owner,generation=old_generation)['data']['code']=='RESET'
     assert api('participation',headers={'Cookie':owner})['data']['result'] is None
     # Retrying a committed reset must not erase someone who entered afterwards.
     new_owner=visitor()
-    assert api('draw','POST',headers={'Cookie':new_owner})['data']['winner']['id']=='grand'
+    new_award=backend.draw(new_owner)['data'];assert new_award['winner']['id']=='grand'
     replay=api('reset','POST',request,auth)['data']
     assert replay['alreadyReset'] and replay['grandAwarded']
-    assert api('participation',headers={'Cookie':new_owner})['data']['result']['winner']['id']=='grand'
+    assert backend.receipt(new_owner,new_award['requestId'])['data']['result']['winner']['id']=='grand'
     stale={**request,'requestId':str(uuid.uuid4())}
     assert api('reset','POST',stale,auth)['status']==409
     # A reset racing a draw already past its initial checks cannot claim a new award.
@@ -66,7 +66,7 @@ with sync_playwright() as p:
         return {...session,prepare(query){
           const statement=session.prepare(query),first=statement.first.bind(statement);
           statement.first=async()=>{
-            if(window.blockDraw && query.startsWith('UPDATE draw_mystery_visitors')){
+            if(window.blockDraw && query.startsWith('INSERT INTO draw_mystery_visitors')){
               window.blockDraw=false;window.drawBlocked=true;
               await new Promise(resolve=>window.releaseDraw=resolve);
             }
@@ -77,14 +77,14 @@ with sync_playwright() as p:
       }};
     }""")
     blocked=visitor()
-    backend.page.evaluate("""cookie=>{
+    backend.page.evaluate("""({cookie,generation})=>{
       window.blockDraw=true;window.drawBlocked=false;
       window.pendingDraw=(async()=>{
-        const request=new Request('https://draw.test/draw/api/draw',{method:'POST'});
-        Object.defineProperty(request,'headers',{value:new Headers({Cookie:cookie})});
+        const request=new Request('https://draw.test/draw/api/draw',{method:'POST',body:JSON.stringify({generation,requestId:crypto.randomUUID()})});
+        Object.defineProperty(request,'headers',{value:new Headers({Cookie:cookie,'Content-Type':'application/json'})});
         const response=await api(request,env);return {status:response.status,...await response.json()};
       })();
-    }""",blocked)
+    }""",{'cookie':blocked,'generation':api()['data']['generation']})
     backend.page.wait_for_function('drawBlocked')
     reset()
     backend.page.evaluate('() => releaseDraw()')
@@ -93,7 +93,7 @@ with sync_playwright() as p:
     assert not api()['data']['grandAwarded']
     backend.page.evaluate('env.EAT_DB=originalBinding')
     # A failed batch rolls back both campaign generation and record deletion.
-    survivor=visitor();api('draw','POST',headers={'Cookie':survivor})
+    survivor=visitor();surviving_award=backend.draw(survivor)['data']
     before=api()['data']
     backend.page.evaluate("""() => {
       window.originalBinding=env.EAT_DB;
@@ -108,9 +108,9 @@ with sync_playwright() as p:
     failed,_=reset()
     assert failed['status']==503
     assert api()['data']['generation']==before['generation']
-    assert api('participation',headers={'Cookie':survivor})['data']['result'] is not None
+    assert backend.receipt(survivor,surviving_award['requestId'])['data']['result'] is not None
     backend.page.evaluate('env.EAT_DB=originalBinding')
-    # Two already-completed pages become eligible again after an administrator reset.
+    # Both phones clear their previous results after an administrator reset.
     update(10000);reset()
     contexts=[browser.new_context(viewport={'width':390,'height':844},reduced_motion='reduce') for _ in range(2)]
     errors=[]
@@ -124,7 +124,7 @@ with sync_playwright() as p:
         context.route('https://draw.test/**',serve)
         page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
         page.goto('https://draw.test/draw');expect(page.locator('#draw-button')).to_be_enabled()
-        page.locator('#draw-button').click();expect(page.locator('#draw-label')).to_have_text('已参与抽奖')
+        page.locator('#draw-button').click();expect(page.locator('#draw-label')).to_have_text('再抽一次')
         pages.append(page)
     a,b=pages
     a.locator('#open-settings').click();a.locator('#admin-password').fill('test-only-secret')
@@ -153,8 +153,7 @@ with sync_playwright() as p:
     b.evaluate('window.dispatchEvent(new Event("focus"))')
     expect(b.locator('#draw-button')).to_be_enabled()
     expect(b.locator('.history-item')).to_have_count(0)
-    expect(b.locator('[data-id=grand] .prize-chance')).to_have_text('3.75% 中奖机会')
-    expect(b.locator('#rules-probability')).to_contain_text('96.25%')
+    expect(b.locator('[data-id=grand] .prize-chance')).to_have_text('限量 1 份')
     # Lose a reset response after commit; retry cannot clear a new entrant's award.
     a.locator('#open-settings').click()
     seen=[]
@@ -167,12 +166,12 @@ with sync_playwright() as p:
     a.route('**/draw/api/reset',lose_first)
     a.locator('#reset-activity').click();a.locator('#confirm-reset').click()
     expect(a.locator('#settings-error')).to_be_visible()
-    other=visitor();assert api('draw','POST',headers={'Cookie':other})['data']['winner']['id']=='grand'
+    other=visitor();other_award=backend.draw(other)['data'];assert other_award['winner']['id']=='grand'
     committed=api()['data']['generation']
     a.locator('#confirm-reset').click()
     expect(a.locator('#reset-confirmation')).not_to_be_visible()
     assert api()['data']['generation']==committed and api()['data']['grandAwarded']
-    assert api('participation',headers={'Cookie':other})['data']['result'] is not None
+    assert backend.receipt(other,other_award['requestId'])['data']['result'] is not None
     assert not errors,errors
     backend.close();browser.close()
-print('PASS: configurable 0/3.75/100 percent odds; authenticated atomic reset; concurrent/lost-response idempotency; stale draw rejection; rollback; cancelled reset; two completed mobile pages recover; private history cleared')
+print('PASS: configurable 0/3.75/100 percent odds; authenticated atomic reset; concurrent/lost-response idempotency; stale draw rejection; rollback; cancelled reset; two mobile pages recover; local history cleared')
